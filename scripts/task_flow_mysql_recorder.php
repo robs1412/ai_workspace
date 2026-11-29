@@ -118,6 +118,27 @@ function task_flow_string(array $packet, string $key): string
     return trim((string) $value);
 }
 
+// The due runner compares Chicago wall times with second precision.
+function task_flow_queue_time(string $source): string
+{
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/D', $source)) {
+        return $source;
+    }
+    try {
+        $instant = new DateTimeImmutable($source);
+    } catch (Exception $ignored) {
+        return $source;
+    }
+    $errors = DateTimeImmutable::getLastErrors();
+    if ($errors && ($errors['warning_count'] || $errors['error_count'])) {
+        return $source;
+    }
+    if ((int) $instant->format('u') > 0) {
+        $instant = $instant->modify('+1 second');
+    }
+    return $instant->setTimezone(new DateTimeZone(TASK_FLOW_TIMEZONE))->format('Y-m-d H:i:s');
+}
+
 function task_flow_record(PDO $pdo, array $payload): void
 {
     task_flow_install($pdo);
@@ -126,6 +147,21 @@ function task_flow_record(PDO $pdo, array $payload): void
     $packet = $payload['packet'] ?? null;
     if ($event === '' || !is_array($packet)) {
         throw new InvalidArgumentException('record payload requires event and packet.');
+    }
+
+    if (in_array($packet['status'] ?? '', ['scheduled', 'waiting'], true)) {
+        $trigger = task_flow_string($packet, 'due_or_trigger');
+        $original = task_flow_string($packet, 'due_or_trigger_original');
+        $source = $original !== '' && task_flow_queue_time($original) === $trigger ? $original : $trigger;
+        $queueTime = task_flow_queue_time($source);
+        unset($packet['due_or_trigger_original'], $packet['due_or_trigger_epoch']);
+        if ($queueTime !== $source) {
+            $instant = new DateTimeImmutable($source);
+            $packet['due_or_trigger_original'] = $source;
+            $packet['due_or_trigger_epoch'] = $instant->getTimestamp() + ((int) $instant->format('u') > 0 ? 1 : 0);
+            $packet['due_or_trigger'] = $queueTime;
+        }
+        $payload['packet'] = $packet;
     }
 
     $dedupeKey = task_flow_string($packet, 'dedupe_key');
@@ -1602,7 +1638,7 @@ function task_flow_due_report(PDO $pdo, int $limit = 100): array
 {
     task_flow_install($pdo);
     $limit = max(1, min(500, $limit));
-    $now = (new DateTimeImmutable('now', new DateTimeZone(TASK_FLOW_TIMEZONE)))->format('Y-m-d H:i:s');
+    $now = new DateTimeImmutable('now', new DateTimeZone(TASK_FLOW_TIMEZONE));
     $stmt = $pdo->prepare(
         'SELECT *
          FROM ' . TASK_FLOW_DB . '.' . TASK_FLOW_PACKETS . "
@@ -1611,11 +1647,15 @@ function task_flow_due_report(PDO $pdo, int $limit = 100): array
            AND due_or_trigger IS NOT NULL
            AND due_or_trigger <> ''
            AND due_or_trigger REGEXP '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}'
-           AND due_or_trigger <= :now
+           AND CASE WHEN JSON_TYPE(JSON_EXTRACT(packet_json, '$.due_or_trigger_epoch')) = 'INTEGER'
+                    THEN CAST(JSON_VALUE(packet_json, '$.due_or_trigger_epoch') AS SIGNED) <= :now_epoch
+                    ELSE due_or_trigger <= :now
+               END
          ORDER BY due_or_trigger ASC, updated_at ASC
          LIMIT :limit"
     );
-    $stmt->bindValue(':now', $now, PDO::PARAM_STR);
+    $stmt->bindValue(':now', $now->format('Y-m-d H:i:s'), PDO::PARAM_STR);
+    $stmt->bindValue(':now_epoch', $now->getTimestamp(), PDO::PARAM_INT);
     $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
     $stmt->execute();
     $rows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
@@ -1652,7 +1692,7 @@ function task_flow_upcoming_report(PDO $pdo, int $limit = 100): array
 {
     task_flow_install($pdo);
     $limit = max(1, min(500, $limit));
-    $now = (new DateTimeImmutable('now', new DateTimeZone(TASK_FLOW_TIMEZONE)))->format('Y-m-d H:i:s');
+    $now = new DateTimeImmutable('now', new DateTimeZone(TASK_FLOW_TIMEZONE));
     $stmt = $pdo->prepare(
         'SELECT *
          FROM ' . TASK_FLOW_DB . '.' . TASK_FLOW_PACKETS . "
@@ -1661,11 +1701,15 @@ function task_flow_upcoming_report(PDO $pdo, int $limit = 100): array
            AND due_or_trigger IS NOT NULL
            AND due_or_trigger <> ''
            AND due_or_trigger REGEXP '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}'
-           AND due_or_trigger >= :now
+           AND CASE WHEN JSON_TYPE(JSON_EXTRACT(packet_json, '$.due_or_trigger_epoch')) = 'INTEGER'
+                    THEN CAST(JSON_VALUE(packet_json, '$.due_or_trigger_epoch') AS SIGNED) >= :now_epoch
+                    ELSE due_or_trigger >= :now
+               END
          ORDER BY due_or_trigger ASC, updated_at ASC
          LIMIT :limit"
     );
-    $stmt->bindValue(':now', $now, PDO::PARAM_STR);
+    $stmt->bindValue(':now', $now->format('Y-m-d H:i:s'), PDO::PARAM_STR);
+    $stmt->bindValue(':now_epoch', $now->getTimestamp(), PDO::PARAM_INT);
     $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
     $stmt->execute();
     $rows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
