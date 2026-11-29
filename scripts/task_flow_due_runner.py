@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import html
 import json
 import os
@@ -209,6 +210,21 @@ def previous_due_cursor(path: Path) -> dict | None:
     if isinstance(cursor, dict) and all(isinstance(cursor.get(k), str) and cursor[k] for k in ("due", "key")):
         return cursor
     return None
+
+
+def fair_worker_page(head: list[dict], page: list[dict], activated_at: str) -> tuple[list[dict], list[dict]]:
+    """Only route new internal work beyond the legacy notification window."""
+    head_keys = {row["dedupe_key"] for row in head}
+    fresh, historical = [], []
+    for row in page:
+        if row["dedupe_key"] in head_keys:
+            continue
+        if row["due_or_trigger"][:19] <= activated_at:
+            historical.append({"key": row["dedupe_key"], "due": row["due_or_trigger"],
+                               "owner": row["owner_lane"], "worker": row["workspaceboard_session"]})
+        else:
+            fresh.append(row)
+    return fresh, historical
 
 
 def load_task_flow_report(recorder: Path, limit: int, mode: str = "queue") -> dict:
@@ -544,6 +560,7 @@ def build_worker_handoff_message(items: list[dict]) -> str:
         lines.extend([
             f"{index}. key: {item.get('dedupe_key') or ''}",
             f"   owner: {item.get('owner_lane') or ''}",
+            f"   approval gates: {item.get('approval_gates') or 'Read the current source packet before acting.'}",
             f"   worker/persona: {item.get('responsible_worker_or_persona') or ''}",
             f"   due: {item.get('due_or_trigger') or ''}",
             f"   task/domain: {item.get('ops_portal_or_domain_task') or ''}",
@@ -618,6 +635,8 @@ def record_routed_packet(recorder: Path, item: dict, session_id: str, due_or_tri
         recurrence_time=item.get("recurrence_time") or recurrence.get("time") or "",
         recurrence_summary=item.get("recurrence_summary") or recurrence.get("summary") or "",
     )
+    if item.get("source_version"):
+        packet["due_source_version"] = item["source_version"]
     return record_task_flow_packet(recorder, packet, event)
 
 
@@ -640,6 +659,8 @@ def record_blocked_packet(recorder: Path, item: dict, blocker_text: str, owner_q
         verification_readback="task_flow_scheduler_bridge_blocked: " + blocker_text,
         next_update=owner_question,
     )
+    if item.get("source_version"):
+        packet["due_source_version"] = item["source_version"]
     return record_task_flow_packet(recorder, packet, event)
 
 
@@ -703,6 +724,8 @@ def record_daemon_owned_packet(recorder: Path, item: dict) -> dict:
         recurrence_time=item.get("recurrence_time") or recurrence.get("time") or "",
         recurrence_summary=item.get("recurrence_summary") or recurrence.get("summary") or "",
     )
+    if item.get("source_version"):
+        packet["due_source_version"] = item["source_version"]
     return record_task_flow_packet(recorder, packet, "task_flow_due_runner_daemon_owned_skip")
 
 
@@ -735,6 +758,8 @@ def record_owner_reply_daily_next_check(recorder: Path, item: dict) -> dict:
         recurrence_time=next_due[11:19],
         recurrence_summary="Daily repeat reminder until assistant sent proof or an exact owner blocker/question is recorded.",
     )
+    if item.get("source_version"):
+        packet["due_source_version"] = item["source_version"]
     return record_task_flow_packet(recorder, packet, "task_flow_owner_reply_daily_next_check")
 
 
@@ -1527,6 +1552,21 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
+    state_dir = Path(args.state_dir)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    if args.dry_run:
+        return run_cycle(args)
+    # Both launchd and Frank invoke this entry point. Hold the lock through receipts and cursor commit.
+    with (state_dir / "task-flow-due-runner.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(json.dumps({"ok": True, "skipped": "another_due_poll_is_running"}))
+            return 0
+        return run_cycle(args)
+
+
+def run_cycle(args) -> int:
     recorder = Path(args.recorder)
     board_recorder = Path(args.workspaceboard_recorder)
     state_dir = Path(args.state_dir)
@@ -1539,14 +1579,24 @@ def main() -> int:
         tmux_socket=Path(args.tmux_socket),
     )
     state_path = state_dir / "task-flow-due-runner-last.json"
-    if args.page_due:
+    due = load_due(recorder, args.limit)
+    items = due["items"]
+    extra, held = [], []
+    page = {}
+    # An existing installation stays on its original route until the release records its cutover.
+    policy_path = state_dir / "task-flow-due-paging.json"
+    if policy_path.exists() or args.page_due:
+        if not policy_path.is_file():
+            raise ValueError("Install the reviewed paging cutover before enabling due paging")
+        policy = json.loads(policy_path.read_text())
+        cutover = datetime.strptime(policy["activated_at_central"], "%Y-%m-%d %H:%M:%S")
+        if not policy.get("review_task"):
+            raise ValueError("Historical due occurrences require an owning review task")
         cursor = previous_due_cursor(state_path)
-        due = load_due_page(recorder, args.limit, cursor)
-        if cursor and not due["items"]:
-            due = load_due_page(recorder, args.limit, None)
-    else:
-        due = load_due(recorder, args.limit)
-    items = due.get("items") if isinstance(due.get("items"), list) else []
+        page = load_due_page(recorder, args.limit, cursor)
+        if cursor and not page["items"]:
+            page = load_due_page(recorder, args.limit, None)
+        extra, held = fair_worker_page(items, page["items"], cutover.strftime("%Y-%m-%d %H:%M:%S"))
     state_dir.mkdir(parents=True, exist_ok=True)
     state_dir.chmod(0o700)
     reminder_log = state_dir / "task-flow-reminders.jsonl"
@@ -1592,9 +1642,10 @@ def main() -> int:
     worker_handoff = {"ok": True, "routed": False, "reason": "route_worker_disabled", "items": []}
     scheduler_bridge = {"ok": True, "routed": False, "reason": "route_worker_disabled", "items": []}
     if args.route_worker:
-        worker_handoff = route_due_items_to_worker(recorder, state_dir, reminder_items, guard, dry_run=args.dry_run)
+        worker_handoff = route_due_items_to_worker(recorder, state_dir, reminder_items + extra, guard, dry_run=args.dry_run)
         scheduler_bridge = route_unscheduled_items_to_worker(recorder, board_recorder, state_dir, args.scheduler_limit, guard, dry_run=args.dry_run)
-    guard.flush()
+    if not args.dry_run:
+        guard.flush()
 
     notification = {"sent": False, "reason": "not_requested"}
     if args.notify_robert and not args.dry_run:
@@ -1612,7 +1663,10 @@ def main() -> int:
         "ok": True,
         "checked_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "due_count": len(items),
-        "next_due_cursor": due.get("next_cursor"),
+        "next_due_cursor": page.get("next_cursor"),
+        "fair_scan": {"enabled": bool(page), "inspected": len(page.get("items", [])),
+                      "additional_internal": [row["dedupe_key"] for row in extra],
+                      "historical_review": held, "review_task": policy["review_task"] if page else None},
         "recorded": recorded,
         "skipped_existing": skipped_existing,
         "actions": action_results,

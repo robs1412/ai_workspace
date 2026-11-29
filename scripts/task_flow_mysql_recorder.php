@@ -139,6 +139,74 @@ function task_flow_queue_time(string $source): string
     return $instant->setTimezone(new DateTimeZone(TASK_FLOW_TIMEZONE))->format('Y-m-d H:i:s');
 }
 
+function task_flow_due_version(array $row): string
+{
+    return hash('sha256', json_encode([$row['packet_json'], $row['status'], $row['due_or_trigger'],
+        $row['workspaceboard_session'] ?? '', $row['approval_gates'] ?? ''], JSON_THROW_ON_ERROR));
+}
+
+// Dispatch changes routing metadata only. The source packet and business approval remain authoritative.
+function task_flow_record_due_transition(PDO $pdo, array $packet, string $event): void
+{
+    $key = task_flow_string($packet, 'dedupe_key');
+    $permitted = [
+        'task_flow_due_worker_routed' => 'working',
+        'task_flow_due_worker_delivery_blocked' => 'blocked',
+        'task_flow_due_runner_daemon_owned_skip' => 'waiting',
+        'task_flow_owner_reply_daily_next_check' => 'waiting',
+    ];
+    if (!isset($permitted[$event]) || $permitted[$event] !== ($packet['status'] ?? null)) {
+        throw new InvalidArgumentException('Unexpected versioned due transition');
+    }
+    $pdo->beginTransaction();
+    try {
+        $query = $pdo->prepare('SELECT status, due_or_trigger, workspaceboard_session, approval_gates, archived_at, packet_json FROM ' . TASK_FLOW_DB . '.' . TASK_FLOW_PACKETS . ' WHERE dedupe_key=? FOR UPDATE');
+        $query->execute([$key]);
+        $row = $query->fetch(PDO::FETCH_ASSOC);
+        $applied = $row && $row['archived_at'] === null && in_array($row['status'], ['scheduled', 'waiting'], true)
+            && hash_equals(task_flow_due_version($row), $packet['due_source_version']);
+        if ($applied) {
+            $canonical = json_decode($row['packet_json'], true, 512, JSON_THROW_ON_ERROR);
+            $previousDue = $canonical['due_or_trigger'] ?? '';
+            $canonical['last_due_dispatch'] = [
+                'event' => $event, 'original_due' => $previousDue,
+                'previous_verification' => $canonical['verification_readback'] ?? '',
+                'source_version' => $packet['due_source_version'],
+            ];
+            $fields = ['status', 'workspaceboard_session', 'due_or_trigger', 'next_update', 'verification_readback'];
+            // Preserve prior completion receipts, source links, requested deliverable and approval gates.
+            foreach ($fields as $field) {
+                $canonical[$field] = $packet[$field];
+            }
+            if ($event === 'task_flow_due_worker_delivery_blocked') {
+                $canonical['last_delivery_error'] = $packet['verification_readback'];
+            }
+            if (($canonical['due_or_trigger'] ?? '') !== $previousDue) {
+                unset($canonical['due_or_trigger_original'], $canonical['due_or_trigger_epoch']);
+                $canonical['next_check_at'] = $canonical['due_or_trigger'];
+            }
+            if ($event === 'task_flow_due_worker_delivery_blocked') {
+                // Inspect the existing worker at this time; a timer is not authorization to resend.
+                $canonical['next_check_at'] = (new DateTimeImmutable('+30 minutes', new DateTimeZone(TASK_FLOW_TIMEZONE)))->format('Y-m-d H:i:s');
+            }
+            if ($event === 'task_flow_owner_reply_daily_next_check') {
+                $canonical['recurrence_anchor'] = $packet['recurrence_anchor'];
+            }
+            $assignments = implode('=?, ', $fields) . '=?';
+            $stmt = $pdo->prepare('UPDATE ' . TASK_FLOW_DB . '.' . TASK_FLOW_PACKETS . ' SET ' . $assignments . ', packet_json=? WHERE dedupe_key=?');
+            $values = array_map(static fn($f) => $canonical[$f], $fields);
+            $stmt->execute([...$values, json_encode($canonical, JSON_THROW_ON_ERROR), $key]);
+        }
+        $stmt = $pdo->prepare('INSERT INTO ' . TASK_FLOW_DB . '.' . TASK_FLOW_EVENTS . ' (event,dedupe_key,status,details_json) VALUES (?,?,?,?)');
+        $stmt->execute([$applied ? $event : 'due_dispatch_source_changed', $key, $applied ? $packet['status'] : ($row['status'] ?? 'missing'),
+            json_encode(['event'=>$event, 'packet'=>$packet, 'applied'=>(bool)$applied], JSON_THROW_ON_ERROR)]);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        throw $e;
+    }
+}
+
 function task_flow_record(PDO $pdo, array $payload): void
 {
     task_flow_install($pdo);
@@ -147,6 +215,11 @@ function task_flow_record(PDO $pdo, array $payload): void
     $packet = $payload['packet'] ?? null;
     if ($event === '' || !is_array($packet)) {
         throw new InvalidArgumentException('record payload requires event and packet.');
+    }
+
+    if (isset($packet['due_source_version'])) {
+        task_flow_record_due_transition($pdo, $packet, $event);
+        return;
     }
 
     if (in_array($packet['status'] ?? '', ['scheduled', 'waiting'], true)) {
@@ -1656,6 +1729,8 @@ function task_flow_due_report(PDO $pdo, int $limit = 100, ?array $cursor = null)
             $recurrence = task_flow_recurrence_data($row);
             return [
                 'dedupe_key' => (string) ($row['dedupe_key'] ?? ''),
+                'source_version' => task_flow_due_version($row),
+                'approval_gates' => (string) ($row['approval_gates'] ?? ''),
                 'source_ref' => (string) ($row['source_ref'] ?? ''),
                 'owner_lane' => (string) ($row['owner_lane'] ?? ''),
                 'responsible_worker_or_persona' => (string) ($row['responsible_worker_or_persona'] ?? ''),
