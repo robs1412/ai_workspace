@@ -38,6 +38,10 @@ class OwnerReminderTests(unittest.TestCase):
     def test_worker_blocker_language_is_not_owner_assignment(self):
         self.assertFalse(self.check({**self.pickup, 'next_update': 'Return proof or an exact blocker for Robert.'}))
 
+    def test_finance_owner_with_robert_approval_gates_stays_with_finance(self):
+        self.assertFalse(self.check({**self.pickup, 'responsible_worker_or_persona':
+                                    'Naomi / finance worker with Robert approval gates'}))
+
     def test_actual_robert_approval_remains_eligible(self):
         self.assertTrue(self.check({'owner_lane': 'Robert', 'next_update': 'Approve the invoice review.'}))
 

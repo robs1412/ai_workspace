@@ -186,6 +186,31 @@ def load_due(recorder: Path, limit: int) -> dict:
     return payload
 
 
+def load_due_page(recorder: Path, limit: int, cursor: dict | None) -> dict:
+    command = [resolve_php(), str(recorder), "due-page", str(limit)]
+    if cursor:
+        command.extend([cursor["due"], cursor["key"]])
+    result = subprocess.run(command, check=True, text=True, capture_output=True, timeout=20)
+    page = json.loads(result.stdout)
+    if page.get("ok") is not True or "next_cursor" not in page:
+        raise RuntimeError("Incomplete due-page report")
+    return page
+
+
+def previous_due_cursor(path: Path) -> dict | None:
+    try:
+        summary = json.loads(path.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
+    if not isinstance(summary, dict):
+        return None
+    # A missing or invalid cursor restarts the scan. Existing receipt keys prevent replay.
+    cursor = summary.get("next_due_cursor")
+    if isinstance(cursor, dict) and all(isinstance(cursor.get(k), str) and cursor[k] for k in ("due", "key")):
+        return cursor
+    return None
+
+
 def load_task_flow_report(recorder: Path, limit: int, mode: str = "queue") -> dict:
     result = subprocess.run(
         [resolve_php(), str(recorder), "task-flow-report"],
@@ -1051,11 +1076,13 @@ def should_send_owner_due_email(item: dict) -> bool:
     # A deliverable "for Robert" is not an action assigned to Robert.
     # Worker pickup instructions often mention invoice approval or blockers;
     # only infer an owner reminder when the ownership fields name Robert.
-    owners = " ".join([
-        str(item.get("owner_lane") or ""),
-        str(item.get("responsible_worker_or_persona") or ""),
-    ]).lower()
-    if "robert" not in owners.replace("/", " ").replace(",", " ").split():
+    owner_fields = [item.get("owner_lane"), item.get("responsible_worker_or_persona")]
+    named_owners = {
+        part.strip().casefold()
+        for field in owner_fields
+        for part in str(field or "").replace("/", ",").split(",")
+    }
+    if "robert" not in named_owners:
         return False
     if any(marker in text for marker in [
         "task manager",
@@ -1401,8 +1428,16 @@ def packet_from_executed_action(item: dict, result: dict) -> dict:
 
 def write_runner_state(path: Path, summary: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(summary, ensure_ascii=True, indent=2) + "\n", encoding="utf-8")
-    path.chmod(0o600)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            json.dump(summary, output, ensure_ascii=True, indent=2)
+            output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def run_automation_watchdog(script: Path, dry_run: bool = False) -> dict:
@@ -1457,6 +1492,8 @@ def main() -> int:
     parser.add_argument("--route-worker", action="store_true", default=True)
     parser.add_argument("--no-route-worker", action="store_false", dest="route_worker")
     parser.add_argument("--limit", type=int, default=100)
+    parser.add_argument("--page-due", action="store_true",
+                        help="Advance through the due queue using the last successful poll cursor.")
     parser.add_argument("--scheduler-limit", type=int, default=500)
     parser.add_argument(
         "--max-new-worker-sessions",
@@ -1501,7 +1538,14 @@ def main() -> int:
         max_load_1m=args.max_load_1m,
         tmux_socket=Path(args.tmux_socket),
     )
-    due = load_due(recorder, args.limit)
+    state_path = state_dir / "task-flow-due-runner-last.json"
+    if args.page_due:
+        cursor = previous_due_cursor(state_path)
+        due = load_due_page(recorder, args.limit, cursor)
+        if cursor and not due["items"]:
+            due = load_due_page(recorder, args.limit, None)
+    else:
+        due = load_due(recorder, args.limit)
     items = due.get("items") if isinstance(due.get("items"), list) else []
     state_dir.mkdir(parents=True, exist_ok=True)
     state_dir.chmod(0o700)
@@ -1568,6 +1612,7 @@ def main() -> int:
         "ok": True,
         "checked_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "due_count": len(items),
+        "next_due_cursor": due.get("next_cursor"),
         "recorded": recorded,
         "skipped_existing": skipped_existing,
         "actions": action_results,
@@ -1587,7 +1632,7 @@ def main() -> int:
         "items": items,
     }
     if not args.dry_run:
-        write_runner_state(state_dir / "task-flow-due-runner-last.json", summary)
+        write_runner_state(state_path, summary)
     print(json.dumps(summary, ensure_ascii=True))
     return 0
 
