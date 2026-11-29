@@ -36,6 +36,6 @@ echo json_encode([array_column($a['items'],'dedupe_key'),array_column($b['items'
                   array_column($c['items'],'dedupe_key'),$c['next_cursor'],
                   array_key_exists('next_cursor',task_flow_due_report($p,2))]);
 """
-        result = subprocess.run(["php", "-r", source[start:end] + fixture],
+        result = subprocess.run(["php", "-r", source[source.index("function task_flow_due_version"):source.index("// Dispatch changes")] + source[start:end] + fixture],
                                 text=True, capture_output=True, check=True)
         self.assertEqual(json.loads(result.stdout), [["a", "b"], ["c", "d"], ["e"], None, False])
