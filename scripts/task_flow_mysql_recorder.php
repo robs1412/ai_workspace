@@ -1028,6 +1028,9 @@ function task_flow_has_domain_result_readback(array $row): bool
 function task_flow_effective_status(array $row): string
 {
     $status = task_flow_normalized_status($row);
+    if (in_array($status, ['scheduled', 'waiting'], true) && trim((string) ($row['due_or_trigger'] ?? '')) !== '') {
+        return $status;
+    }
     if (task_flow_is_no_action_closed($row)) {
         return 'no_action_closed';
     }
@@ -1603,7 +1606,8 @@ function task_flow_due_report(PDO $pdo, int $limit = 100): array
     $stmt = $pdo->prepare(
         'SELECT *
          FROM ' . TASK_FLOW_DB . '.' . TASK_FLOW_PACKETS . "
-         WHERE status IN ('scheduled', 'waiting')
+         WHERE archived_at IS NULL
+           AND status IN ('scheduled', 'waiting')
            AND due_or_trigger IS NOT NULL
            AND due_or_trigger <> ''
            AND due_or_trigger REGEXP '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}'
@@ -1652,7 +1656,8 @@ function task_flow_upcoming_report(PDO $pdo, int $limit = 100): array
     $stmt = $pdo->prepare(
         'SELECT *
          FROM ' . TASK_FLOW_DB . '.' . TASK_FLOW_PACKETS . "
-         WHERE status IN ('scheduled', 'waiting')
+         WHERE archived_at IS NULL
+           AND status IN ('scheduled', 'waiting')
            AND due_or_trigger IS NOT NULL
            AND due_or_trigger <> ''
            AND due_or_trigger REGEXP '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}'
@@ -1737,6 +1742,10 @@ function task_flow_archive_reason(array $row): string
     if (trim((string) ($row['archived_at'] ?? '')) !== '') {
         return '';
     }
+    if (in_array($row['status'] ?? '', ['scheduled', 'waiting'], true)
+        && trim((string) ($row['due_or_trigger'] ?? '')) !== '') {
+        return '';
+    }
     $missing = task_flow_packet_missing_fields($row);
     $severity = task_flow_packet_severity($row, $missing);
     $effectiveStatus = task_flow_effective_status($row);
@@ -1780,6 +1789,7 @@ function task_flow_archive_safe(PDO $pdo, int $limit = 500, bool $dryRun = false
         $candidates[] = [
             'dedupe_key' => (string) ($row['dedupe_key'] ?? ''),
             'status' => (string) ($row['status'] ?? ''),
+            'updated_at' => $row['updated_at'],
             'effective_status' => task_flow_effective_status($row),
             'severity' => task_flow_packet_severity($row, task_flow_packet_missing_fields($row)),
             'reason' => $reason,
@@ -1790,18 +1800,25 @@ function task_flow_archive_safe(PDO $pdo, int $limit = 500, bool $dryRun = false
         $update = $pdo->prepare(
             'UPDATE ' . TASK_FLOW_DB . '.' . TASK_FLOW_PACKETS . '
              SET archived_at = NOW(), archive_reason = :reason, archive_batch = :batch
-             WHERE dedupe_key = :dedupe_key AND archived_at IS NULL'
+             WHERE dedupe_key = :dedupe_key AND archived_at IS NULL AND status = :expected_status AND updated_at = :expected_update'
         );
         $event = $pdo->prepare(
             'INSERT INTO ' . TASK_FLOW_DB . '.' . TASK_FLOW_EVENTS . " (event, dedupe_key, status, details_json)
              VALUES ('task_flow_safe_archived', :dedupe_key, 'archived', :details_json)"
         );
+        $archivedCount = 0;
         foreach ($candidates as $candidate) {
             $update->execute([
                 ':reason' => $candidate['reason'],
                 ':batch' => $batch,
+                ':expected_status' => $candidate['status'],
+                ':expected_update' => $candidate['updated_at'],
                 ':dedupe_key' => $candidate['dedupe_key'],
             ]);
+            if ($update->rowCount() === 0) {
+                continue;
+            }
+            ++$archivedCount;
             $event->execute([
                 ':dedupe_key' => $candidate['dedupe_key'],
                 ':details_json' => json_encode([
@@ -1819,7 +1836,7 @@ function task_flow_archive_safe(PDO $pdo, int $limit = 500, bool $dryRun = false
         'batch' => $batch,
         'scanned' => count($rows),
         'archivable' => count($candidates),
-        'archived' => $dryRun ? 0 : count($candidates),
+        'archived' => $archivedCount ?? 0,
         'items' => array_slice($candidates, 0, 100),
     ];
 }
