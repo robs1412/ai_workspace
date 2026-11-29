@@ -26,6 +26,11 @@ class FixturePDO extends PDO {
 $base = ['status'=>'no_action_closed','verification_readback'=>'Historical check verified; canonical recurring OPS task retained','completion_or_blocker_email'=>'','clarification_email'=>'','next_update'=>'','workspaceboard_session'=>''];
 $incoming=['status'=>'blocked','verification_readback'=>'already-reported','completion_or_blocker_email'=>''];
 $out=[];
+foreach (['scheduled', 'waiting'] as $state) {
+    $scheduled = ['status' => $state, 'due_or_trigger' => '2026-11-30 08:00:00',
+                  'next_update' => 'Duplicate-check the next reporting period before submission.'];
+    $out[$state] = task_flow_archive_reason($scheduled) === '' && task_flow_effective_status($scheduled) === $state;
+}
 $out['filed_monitor']=task_flow_should_preserve_existing_packet(new FixturePDO($base),'same-source',$incoming,'frank_previous_message_reconciled');
 $closed=$base;$closed['status']='closed_with_proof';
 $out['closed_monitor']=task_flow_should_preserve_existing_packet(new FixturePDO($closed),'same-source',$incoming,'avignon_previous_message_reconciled');
@@ -47,7 +52,7 @@ echo json_encode($out);
             path.write_text(definitions + '\n' + harness)
             result = subprocess.run(['php', str(path)], text=True, capture_output=True, check=True)
         self.assertEqual(json.loads(result.stdout), {
-            'filed_monitor': True, 'closed_monitor': True, 'unverified': False,
+            'scheduled': True, 'waiting': True, 'filed_monitor': True, 'closed_monitor': True, 'unverified': False,
             'new_evidence': False, 'explicit_reopen': False, 'ready_result': True, 'unverified_ready': False,
         })
 
