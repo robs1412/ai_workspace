@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 
-SCRIPTS_DIR = Path("/Users/werkstatt/ai_workspace/frank/runtime-source/frank-launch/scripts")
+SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
 MODULE_PATH = SCRIPTS_DIR / "frank_auto_runner.py"
 
 
@@ -53,6 +53,18 @@ def load_module():
 
 
 class FrankAutoRunnerTests(unittest.TestCase):
+    def test_mail_connections_time_out_before_retrying_in_a_later_cycle(self) -> None:
+        module = load_module()
+        for action, args in (
+            (module.fetch_unseen_messages, ("test", "unused", 1)),
+            (module.archive_email, ("test", "unused", "test@example.com", "Handled")),
+        ):
+            with self.subTest(action=action.__name__):
+                with mock.patch.object(module.imaplib, "IMAP4_SSL", side_effect=TimeoutError) as connect:
+                    with self.assertRaises(TimeoutError):
+                        action(*args)
+                    connect.assert_called_once_with("imap.gmail.com", 993, timeout=60)
+
     def test_codex_addressed_message_with_frank_cc_is_fyi_no_action(self) -> None:
         module = load_module()
         message = {

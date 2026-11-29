@@ -68,6 +68,7 @@ CLAUDE_WORKSPACE_THREAD_TASK = "frank-2026-claude-ai-workspace-setup-review"
 BOARD_API = os.environ.get("WORKSPACEBOARD_API", "http://127.0.0.1:17878").rstrip("/")
 DIRECT_PRIMARY_PENDING_STATES = {"routed_pending_completion"}
 DIRECT_PRIMARY_DONE_STATES = {"completed_report_sent", "blocked_report_sent"}
+IMAP_TIMEOUT_SECONDS = 60
 DIRECT_PRIMARY_ACK_DELAY_SECONDS = 10 * 60
 TASK_FLOW_DUE_RUNNER = Path("/Users/admin/.task-flow-launch/runtime/scripts/task_flow_due_runner.py")
 TASK_FLOW_DUE_RUNNER_STATE = Path("/Users/admin/.task-flow-launch/state/frank-due-runner-last.txt")
@@ -371,7 +372,7 @@ def is_direct_primary_action(action: dict) -> bool:
 
 
 def fetch_unseen_messages(user: str, app_pw: str, limit: int, seen_ids: set[str] | None = None) -> list[dict]:
-    conn = imaplib.IMAP4_SSL("imap.gmail.com", 993)
+    conn = imaplib.IMAP4_SSL("imap.gmail.com", 993, timeout=IMAP_TIMEOUT_SECONDS)
     conn.login(user, app_pw)
     conn.select("INBOX", readonly=True)
     status, data = conn.search(None, "ALL")
@@ -464,7 +465,7 @@ def ensure_mailbox(conn: imaplib.IMAP4_SSL, mailbox: str) -> None:
 
 
 def archive_email(user: str, app_pw: str, message_id: str, mailbox: str) -> bool:
-    conn = imaplib.IMAP4_SSL("imap.gmail.com", 993)
+    conn = imaplib.IMAP4_SSL("imap.gmail.com", 993, timeout=IMAP_TIMEOUT_SECONDS)
     conn.login(user, app_pw)
     conn.select("INBOX")
     status, data = conn.search(None, "HEADER", "Message-ID", f'"{message_id}"')
