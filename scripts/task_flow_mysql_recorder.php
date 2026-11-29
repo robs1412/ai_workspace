@@ -15,7 +15,7 @@ date_default_timezone_set(TASK_FLOW_TIMEZONE);
 
 function task_flow_usage(): void
 {
-    fwrite(STDERR, "Usage: php scripts/task_flow_mysql_recorder.php install|record|status|report|due|projected|validate|archive-safe|archive-watchdog-history|archive-stale-routed-proof-backed\n");
+    fwrite(STDERR, "Usage: php scripts/task_flow_mysql_recorder.php install|record|status|report|due|due-page|projected|validate|archive-safe|archive-watchdog-history|archive-stale-routed-proof-backed\n");
 }
 
 function task_flow_pdo(): PDO
@@ -200,12 +200,12 @@ function task_flow_record(PDO $pdo, array $payload): void
         throw new RuntimeException('Failed to encode task-flow JSON.');
     }
 
-    $preserveExistingPacket = task_flow_should_preserve_existing_packet($pdo, $dedupeKey, $packet, $event);
+    $preserveExistingPacket = $event === 'reminder_due' || task_flow_should_preserve_existing_packet($pdo, $dedupeKey, $packet, $event);
     if ($preserveExistingPacket) {
         $payload['task_flow_guard'] = [
             ...($payload['task_flow_guard'] ?? []),
             'preserved_existing_packet' => true,
-            'reason' => 'weaker_monitor_event_cannot_overwrite_closeout_or_blocker',
+            'reason' => $event === 'reminder_due' ? 'reminder_is_an_observation' : 'weaker_monitor_event_cannot_overwrite_closeout_or_blocker',
             'requested_status' => task_flow_string($packet, 'status') ?: 'captured',
         ];
         $detailsJson = json_encode($payload, JSON_UNESCAPED_SLASHES);
@@ -1603,11 +1603,14 @@ function task_flow_runner_state(): array
     ];
 }
 
-function task_flow_due_report(PDO $pdo, int $limit = 100): array
+function task_flow_due_report(PDO $pdo, int $limit = 100, ?array $cursor = null): array
 {
     task_flow_install($pdo);
     $limit = max(1, min(500, $limit));
     $now = new DateTimeImmutable('now', new DateTimeZone(TASK_FLOW_TIMEZONE));
+    // A page uses an immutable tie breaker so updates to a worker do not move its place.
+    $after = !empty($cursor) ? 'AND (due_or_trigger, dedupe_key) > (:after_due, :after_key)' : '';
+    $order = $cursor === null ? 'due_or_trigger, updated_at, dedupe_key' : 'due_or_trigger, dedupe_key';
     $stmt = $pdo->prepare(
         'SELECT *
          FROM ' . TASK_FLOW_DB . '.' . TASK_FLOW_PACKETS . "
@@ -1619,15 +1622,27 @@ function task_flow_due_report(PDO $pdo, int $limit = 100): array
                     THEN CAST(JSON_VALUE(packet_json, '$.due_or_trigger_epoch') AS SIGNED) <= :now_epoch
                     ELSE due_or_trigger <= :now
                END
-         ORDER BY due_or_trigger ASC, updated_at ASC
+         {$after}
+         ORDER BY {$order}
          LIMIT :limit"
     );
     $stmt->bindValue(':now', $now->format('Y-m-d H:i:s'), PDO::PARAM_STR);
     $stmt->bindValue(':now_epoch', $now->getTimestamp(), PDO::PARAM_INT);
-    $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
+    if ($after !== '') {
+        $stmt->bindValue(':after_due', $cursor['due'], PDO::PARAM_STR);
+        $stmt->bindValue(':after_key', $cursor['key'], PDO::PARAM_STR);
+    }
+    $stmt->bindValue(':limit', $limit + ($cursor === null ? 0 : 1), PDO::PARAM_INT);
     $stmt->execute();
     $rows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+    $nextCursor = null;
+    if ($cursor !== null && count($rows) > $limit) {
+        array_pop($rows);
+        $last = end($rows);
+        $nextCursor = ['due' => $last['due_or_trigger'], 'key' => $last['dedupe_key']];
+    }
     return [
+        ...($cursor !== null ? ['next_cursor' => $nextCursor] : []),
         'ok' => true,
         'database' => TASK_FLOW_DB,
         'generated_at' => date(DATE_ATOM),
@@ -1975,7 +1990,7 @@ function task_flow_archive_stale_routed_proof_backed(PDO $pdo, bool $dryRun = fa
 }
 
 $command = $argv[1] ?? '';
-if (!in_array($command, ['install', 'record', 'status', 'report', 'due', 'projected', 'validate', 'archive-safe', 'archive-watchdog-history', 'archive-stale-routed-proof-backed'], true)) {
+if (!in_array($command, ['install', 'record', 'status', 'report', 'due', 'due-page', 'projected', 'validate', 'archive-safe', 'archive-watchdog-history', 'archive-stale-routed-proof-backed'], true)) {
     task_flow_usage();
     exit(2);
 }
@@ -2042,6 +2057,17 @@ try {
     if ($command === 'archive-stale-routed-proof-backed') {
         $dryRun = in_array(trim((string) ($argv[2] ?? '')), ['--dry-run', 'dry-run', '1', 'true'], true);
         echo json_encode(task_flow_archive_stale_routed_proof_backed($pdo, $dryRun), JSON_UNESCAPED_SLASHES) . PHP_EOL;
+        exit(0);
+    }
+    if ($command === 'due-page') {
+        $cursor = [];
+        if (isset($argv[3]) || isset($argv[4])) {
+            if (empty($argv[3]) || empty($argv[4])) {
+                throw new InvalidArgumentException('due-page cursor requires both due time and key.');
+            }
+            $cursor = ['due' => $argv[3], 'key' => $argv[4]];
+        }
+        echo json_encode(task_flow_due_report($pdo, (int) ($argv[2] ?? 100), $cursor), JSON_UNESCAPED_SLASHES) . PHP_EOL;
         exit(0);
     }
     if ($command === 'due') {
