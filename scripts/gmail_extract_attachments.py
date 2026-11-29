@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Extract non-signature attachments from Gmail `.eml` exports.
 
 The script is intentionally conservative: it keeps normal attachments and skips

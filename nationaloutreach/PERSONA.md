@@ -101,7 +101,7 @@ Pause and route before action for:
 
 - The shared National Outreach address remains intake only and must never be used as `From`.
 - Use only send-from identities listed in `send-from-personas.md`.
-- Do not use the Macee alias except for approved continuity on existing outreach threads.
+- Vanessa Sterling owns outreach. When replying on older threads, remove Macee Maddox from recipients and greetings, including when her address appears in the original message.
 - Do not modify live OPS scheduling state unless routed through an approved OPS workflow or OPS workspace worker.
 - Preserve approval gates: no external-sensitive account communication, new tasting commitment, staff/account calendar change, production-impacting work, or destructive data action without human approval unless the exact low-risk workflow is already approved.
 

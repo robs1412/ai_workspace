@@ -48,6 +48,16 @@ Friday briefing is the draft and priority packet when useful.
 - House pours: distributor check-ins, inactive-account nudges, 90-day ghost follow-ups.
 - Back-bar: contact cleanup, tracker updates, placement proof, and logistics.
 
+### Quarterly Market Outreach Recipient Rule
+
+Source: Sonat, November 15, 2026 (AI Manager input 7978).
+
+- For quarterly market outreach distributor drafts, default to the distributor's verified, account-linked Brand Manager in CRM.
+- If the Brand Manager is missing or the role/account link is ambiguous, flag the gap to Sonat before finalizing the draft. Do not substitute a buyer or contact with another role.
+- Keep recipient overrides explicitly requested for an individual outreach. Preserve the existing routing, logistics, and email-routing rules.
+- For the Lee International Wines / Brittany Lanterna and Konrad / Silesia examples, use the role and source references in CRM and inputs 7968, 7969, 7976, and 7978. Jeff's Barrel Sales role and Will's Purchasing role do not qualify as Brand Manager.
+- Resolve contact names and addresses from the verified CRM record; do not hardcode an unverified address in this operating guidance.
+
 ## Market Intelligence Priority
 
 Prioritize market reporting and draft work in this order:

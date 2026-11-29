@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ STATES = {
 
 CLOSEOUT_STATES = {"filed", "no_action_closed", "papers_pending", "projected"}
 HARD_CLOSEOUT_STATES = {"completed", "reported", "filed", "no_action_closed"}
-TASK_LINK_STATES = {"task_created", "scheduled", "working", "waiting", "completed", "reported", "filed", "no_action_closed"}
+TASK_LINK_STATES = {"task_created", "scheduled", "working", "waiting", "completed", "reported", "filed"}
 REMINDER_STATES = {"scheduled", "waiting"}
 NO_ACTION_READBACKS = {
     "logged-no-action",

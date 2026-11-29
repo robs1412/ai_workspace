@@ -8,9 +8,9 @@ from unittest.mock import Mock
 SOURCE = Path(__file__).resolve().parents[1] / 'avignon/runtime-source/avignon-launch/scripts/avignon_inbox_cycle.py'
 
 def load(path=SOURCE):
-    names={'owner_blocker_email_gate','compose_direct_owner_closeout','monitor_direct_owner_action','session_has_pending_approval','session_business_completion_proof','session_blocker_text','session_owner_question_text'}
+    names={'reliability_escalation','owner_blocker_email_gate','compose_direct_owner_closeout','monitor_direct_owner_action','session_has_pending_approval','session_business_completion_proof','session_blocker_text','session_owner_question_text'}
     tree=ast.parse(path.read_text()); tree.body=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in names]
-    scope={'re':re};exec(compile(tree,str(path),'exec'),scope);return scope
+    scope={'re':re,'canonical_direct_owner_packet':lambda action:{}};exec(compile(tree,str(path),'exec'),scope);return scope
 
 class OwnerBlockerGateTests(unittest.TestCase):
     def test_technical_and_missing_context_never_compose(self):

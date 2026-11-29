@@ -8,12 +8,24 @@ export CODEX_OWNER_LABEL=Robert
 export CODEX_OWNER_ROLE=ai-manager-robert
 export CODEX_OWNER_WORKSPACE=ai
 
-if [ "$#" -eq 0 ]; then
-  set -- 'CLI_OWNER_CONTEXT: Robert is operating this Codex CLI session. CODEX_OWNER_USER_ID=1, CODEX_OWNER_LABEL=Robert. Treat this as Robert-owned work.'
+# Keep owner identity in the environment, not an automatic first user message.
+# Starting without a prompt lets Robert's actual task supply the session topic.
+# The normal cmux launch uses a local connection adapter to send owner settings
+# with thread/start. CLI -c overrides force embedded mode in Codex 0.159.0.
+# Keep explicit CLI invocations compatible with the existing override behavior.
+if [ "$#" -eq 0 ] || { [ "$#" -eq 2 ] && [ "$1" = resume ] &&
+  [[ "$2" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; }; then
+  exec node /Users/werkstatt/ai_workspace/scripts/robertcodex_shared.cjs "$@"
 fi
+
 WB_HANDOFF_CONTEXT_ARGS=()
 if [[ "${WORKSPACEBOARD_SESSION_ID:-}" =~ ^[a-f0-9]{8}([a-f0-9]{8})?$ ]]; then
   WB_HANDOFF_CONTEXT_ARGS=(-c "shell_environment_policy.set.WORKSPACEBOARD_SESSION_ID='${WORKSPACEBOARD_SESSION_ID}'")
 fi
 
-exec /usr/local/bin/codex -C /Users/werkstatt/ai_workspace ${WB_HANDOFF_CONTEXT_ARGS[@]+"${WB_HANDOFF_CONTEXT_ARGS[@]}"} "$@"
+exec /usr/local/bin/codex -C /Users/werkstatt/ai_workspace ${WB_HANDOFF_CONTEXT_ARGS[@]+"${WB_HANDOFF_CONTEXT_ARGS[@]}"} \
+  -c 'shell_environment_policy.set.CODEX_OWNER_USER_ID="1"' \
+  -c 'shell_environment_policy.set.CODEX_OWNER_LABEL="Robert"' \
+  -c 'shell_environment_policy.set.CODEX_OWNER_ROLE="ai-manager-robert"' \
+  -c 'shell_environment_policy.set.CODEX_OWNER_WORKSPACE="ai"' \
+  "$@"

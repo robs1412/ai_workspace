@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 
 from __future__ import annotations
 
@@ -1048,7 +1048,14 @@ def should_send_owner_due_email(item: dict) -> bool:
         str(item.get("scheduled_action") or ""),
         str(item.get("next_update") or ""),
     ]).lower()
-    if "robert" not in text:
+    # A deliverable "for Robert" is not an action assigned to Robert.
+    # Worker pickup instructions often mention invoice approval or blockers;
+    # only infer an owner reminder when the ownership fields name Robert.
+    owners = " ".join([
+        str(item.get("owner_lane") or ""),
+        str(item.get("responsible_worker_or_persona") or ""),
+    ]).lower()
+    if "robert" not in owners.replace("/", " ").replace(",", " ").split():
         return False
     if any(marker in text for marker in [
         "task manager",
@@ -1445,7 +1452,7 @@ def main() -> int:
     parser.add_argument("--run-watchdog", action="store_true", default=True)
     parser.add_argument("--no-watchdog", action="store_false", dest="run_watchdog")
     parser.add_argument("--notify-robert", action="store_true")
-    parser.add_argument("--ops-overdue-alert", action="store_true", default=True)
+    parser.add_argument("--ops-overdue-alert", action="store_true", default=False)
     parser.add_argument("--no-ops-overdue-alert", action="store_false", dest="ops_overdue_alert")
     parser.add_argument("--route-worker", action="store_true", default=True)
     parser.add_argument("--no-route-worker", action="store_false", dest="route_worker")

@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Send the weekly OPS HR benefits eligibility report for Codex task 371791."""
 
 from __future__ import annotations
@@ -215,7 +215,7 @@ def send_email(args: argparse.Namespace, body: str) -> str:
         body_path = Path(handle.name)
     try:
         command = [
-            "/usr/local/bin/python3.13",
+            "/usr/local/opt/python@3.15/bin/python3.15",
             str(args.send_script),
             "--creds-file",
             str(args.creds_file),

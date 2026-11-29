@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Execute or verify approved recursive improvement proposals under an allowlist."""
 
 from __future__ import annotations
@@ -76,7 +76,7 @@ FIX_POLICIES: dict[str, FixClassPolicy] = {
         ],
         verifier_cwd=HISTORICAL_BENCHMARK_DIR,
         auto_mutator=[
-            "/usr/local/bin/python3.13",
+            "/usr/local/opt/python@3.15/bin/python3.15",
             "run_historical_recommendation_benchmark.py",
         ],
         mutator_cwd=HISTORICAL_BENCHMARK_DIR,

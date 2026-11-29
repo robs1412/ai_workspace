@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Read-only git hygiene inventory for local workspaces.
 
 The script discovers Git repositories under a root, then reports compact status

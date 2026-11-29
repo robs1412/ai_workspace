@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Record review decisions for Task Flow proof-repair packets.
 
 This command is intentionally non-executing. It updates packet review state and
@@ -234,7 +234,7 @@ def refresh_candidates() -> dict[str, Any]:
 
     proc = subprocess.run(
         [
-            "/usr/local/bin/python3.13",
+            "/usr/local/opt/python@3.15/bin/python3.15",
             "scripts/task_flow_proof_repair_candidates.py",
             "--print-json",
         ],

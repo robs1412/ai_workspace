@@ -51,28 +51,54 @@ function paulina_upsert_google_link(PDO $pdo, int $eventId, string $uid): void
     $stmt->execute([$eventId, $uid, 'outreach']);
 }
 
+function paulina_write_json(string $path, array $payload): void
+{
+    $dir = dirname($path);
+    if (!is_dir($dir) && !mkdir($dir, 0700, true) && !is_dir($dir)) {
+        throw new RuntimeException('Unable to create National Outreach outbox.');
+    }
+    $json = json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+    if (!is_string($json)) {
+        throw new RuntimeException('Unable to encode completion draft.');
+    }
+    $tmp = $path . '.tmp';
+    if (file_put_contents($tmp, $json . "\n", LOCK_EX) === false) {
+        throw new RuntimeException('Unable to write completion draft.');
+    }
+    chmod($tmp, 0600);
+    if (!rename($tmp, $path)) {
+        throw new RuntimeException('Unable to install completion draft.');
+    }
+}
+
 $eventPdo = get_event_pdo();
 $trackPdo = get_tracktime_pdo();
 
 $eventName = 'Paulina Meat Market Customer Appreciation Event';
 $eventDate = '2026-09-12';
 $eventStart = '10:00';
-$eventEnd = '14:00';
+$eventEnd = '14:30';
 $accountId = 44998;
 $createdBy = 1332;
 $eventHost = 1343;
+$assignedUserId = 1274;
 $cotGroupId = 169;
-$sourceMessageId = '<cahpmwzxxcobnvy6mo061tdr8=qo0hzrodc5xkvw-dvdimeyr0g@mail.gmail.com>';
-$taskFlowKey = 'taskflow-2cc454783398188a';
+$sourceMessageId = '<CAHPmwzzM-EmqpG_b-FDc4t5rJuEMD2LZrGaydDDgg8Bh7VLPeA@mail.gmail.com>';
+$sourceRef = 'cahpmwzzm-emqpg_b-fdc4t5rjuemd2lzrgaydddgg8bh7vlpea@mail.gmail.com';
+$priorSourceMessageId = '<cahpmwzxxcobnvy6mo061tdr8=qo0hzrodc5xkvw-dvdimeyr0g@mail.gmail.com>';
+$taskFlowKey = 'taskflow-fa442e3ca996896d';
+$sessionId = '1600381f';
 $location = 'Paulina Meat Market, 3501 N Lincoln Ave., Chicago, IL 60657';
 $notes = implode("\n", [
-    'Source: Darla Swango email, subject "Paulina Meat Market - Sept. 12 Customer Appreciation Event", Message-ID ' . $sourceMessageId . '.',
-    'Darla asked National Outreach to note that KOVAL is invited again to Paulina Meat Market\'s Customer Appreciation Event on Saturday, September 12, 2026.',
-    'Initial time frame from source: 10:00 AM-2:00 PM. More details to follow.',
-    'Coordinator: Vanessa Sterling. Open COTeam shift is intentionally unassigned pending coverage/details.',
+    'Current source: Darla Swango email, subject "Paulina Meat Market event - Sept. 12", Message-ID ' . $sourceMessageId . '.',
+    'Prior invitation source: ' . $priorSourceMessageId . '.',
+    'Saturday, September 12, 2026. Setup starts at 10:00 AM; customer event runs 11:00 AM-2:30 PM.',
+    'Sampling: Cranberry Gin, Bourbon, and Vodka, with lemonade and club soda mixers.',
+    'Equipment: bring the KOVAL 10x10 tent and table.',
+    'Coordinator: Vanessa Sterling. Darla Swango confirmed she is available and is assigned to the linked COTeam shift.',
     'Task Flow: ' . $taskFlowKey . '.',
 ]);
-$importantInformation = 'Customer Appreciation Event invitation. Initial time frame 10:00 AM-2:00 PM; details and coverage are pending.';
+$importantInformation = 'Setup 10:00 AM; event 11:00 AM-2:30 PM. Darla Swango assigned. Bring Cranberry Gin, Bourbon, Vodka, lemonade, club soda, 10x10 tent, and table.';
 
 $eventPdo->beginTransaction();
 if (!$trackPdo->inTransaction()) {
@@ -172,7 +198,7 @@ try {
     $shiftLookup = $eventPdo->prepare('SELECT shift_id FROM event_booking_shift_links WHERE event_booking_id = ? ORDER BY id ASC LIMIT 1');
     $shiftLookup->execute([$eventId]);
     $shiftId = (int) ($shiftLookup->fetchColumn() ?: 0);
-    $shiftNotes = 'Outreach: Paulina Meat Market Customer Appreciation Event - coverage pending';
+    $shiftNotes = 'Outreach: Paulina Meat Market Customer Appreciation Event - Darla Swango assigned; setup 10:00 AM; event 11:00 AM-2:30 PM; bring products, mixers, 10x10 tent, and table';
     if ($shiftId > 0) {
         $updateShift = $trackPdo->prepare(
             "UPDATE " . TRACKTIME_DB_NAME . ".shifts
@@ -217,7 +243,16 @@ try {
         $eventPdo->prepare('INSERT INTO event_booking_shift_links (event_booking_id, shift_id, created_by) VALUES (?, ?, ?)')->execute([$eventId, $shiftId, $createdBy]);
     }
 
-    $trackPdo->prepare("DELETE FROM " . TRACKTIME_DB_NAME . ".shift2user WHERE shift_id = ?")->execute([$shiftId]);
+    $trackPdo->prepare("DELETE FROM " . TRACKTIME_DB_NAME . ".shift2user WHERE shift_id = ? AND user_id <> ?")->execute([$shiftId, $assignedUserId]);
+    $assignmentExists = $trackPdo->prepare(
+        "SELECT 1 FROM " . TRACKTIME_DB_NAME . ".shift2user WHERE shift_id = ? AND user_id = ? LIMIT 1"
+    );
+    $assignmentExists->execute([$shiftId, $assignedUserId]);
+    if (!$assignmentExists->fetchColumn()) {
+        $trackPdo->prepare(
+            "INSERT INTO " . TRACKTIME_DB_NAME . ".shift2user (shift_id, user_id) VALUES (?, ?)"
+        )->execute([$shiftId, $assignedUserId]);
+    }
 
     if ($trackPdo->inTransaction()) {
         $trackPdo->commit();
@@ -286,15 +321,101 @@ $readback = $eventPdo->prepare(
             eb.event_location, eb.distributor_account_id, eb.contact_name, eb.contact_email,
             eb.event_host_user_id, l.shift_id, s.start_time AS shift_start, s.end_time AS shift_end,
             s.group_id, COUNT(s2u.user_id) AS assigned_user_count,
+            GROUP_CONCAT(CONCAT_WS(' ', vu.first_name, vu.last_name) ORDER BY vu.id SEPARATOR ', ') AS assigned_users,
             gl.google_event_uid, gl.calendar_type
        FROM event_bookings eb
        LEFT JOIN event_booking_shift_links l ON l.event_booking_id = eb.id
        LEFT JOIN " . TRACKTIME_DB_NAME . ".shifts s ON s.id = l.shift_id
        LEFT JOIN " . TRACKTIME_DB_NAME . ".shift2user s2u ON s2u.shift_id = s.id
+       LEFT JOIN koval_crm.vtiger_users vu ON vu.id = s2u.user_id
        LEFT JOIN event_booking_google_links gl ON gl.event_booking_id = eb.id
       WHERE eb.id = ?
       GROUP BY eb.id, l.shift_id, s.start_time, s.end_time, s.group_id, gl.google_event_uid, gl.calendar_type"
 );
 $readback->execute([$eventId]);
 $row = $readback->fetch(PDO::FETCH_ASSOC);
-echo json_encode(['event' => $row, 'google_sync' => $googleSync], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n";
+if (!is_array($row)
+    || (string) ($row['end_time'] ?? '') !== '14:30:00'
+    || (string) ($row['shift_end'] ?? '') !== '14:30:00'
+    || (int) ($row['assigned_user_count'] ?? 0) !== 1
+    || trim((string) ($row['assigned_users'] ?? '')) !== 'Darla Swango') {
+    throw new RuntimeException('Live event or Darla assignment readback did not match the current source.');
+}
+
+$opsUrl = 'https://www.koval-distillery.com/ops/index.php?view=outreach_detail&id=' . $eventId;
+$proofMarker = 'PAULINA_CUSTOMER_APPRECIATION_20260912_EVENT_' . $eventId . '_SHIFT_' . $shiftId;
+$verification = 'OPS Outreach event ' . $eventId . ', linked COTeam shift ' . $shiftId
+    . ', and Darla Swango user ' . $assignedUserId
+    . ' read back for 2026-09-12 10:00-14:30; Google UID '
+    . ($googleSync['uid'] ?? '') . ' ' . ($googleSync['status'] ?? 'unknown') . '.';
+$draftPath = '';
+if (($googleSync['status'] ?? '') !== 'failed') {
+    $taskPacket = [
+        'source_ref' => $sourceRef,
+        'dedupe_key' => $taskFlowKey,
+        'intake_channel' => 'email:nationaloutreach',
+        'requester' => 'Darla Swango <darla.swango@kovaldistillery.com>',
+        'owner_lane' => 'outreach-coordinator',
+        'responsible_worker_or_persona' => 'vanessa.sterling@kovaldistillery.com',
+        'workspaceboard_session' => $sessionId,
+        'ops_portal_or_domain_task' => 'OPS Outreach event ' . $eventId . ' / TrackTime shift ' . $shiftId,
+        'status' => 'reported',
+        'scheduled_action' => 'Updated the Paulina Meat Market event details and assigned Darla Swango.',
+        'calendar_event' => (string) ($googleSync['uid'] ?? ''),
+        'source_links' => 'Paulina Meat Market event - Sept. 12; ' . $opsUrl,
+        'approval_gates' => 'routine-if-clear',
+        'verification_readback' => $verification,
+        'papers_projection' => 'not_required_event_execution',
+        'next_update' => 'Update the existing event if later logistics change; do not create a duplicate.',
+        'requested_deliverable' => 'Record the September 12 Paulina Meat Market event details and Darla availability.',
+        'human_owner_or_recipient' => 'Darla Swango; Vanessa Sterling; Mark DeSimone; Robert Birnecker; Sonat Birnecker',
+        'output_channel' => 'email + OPS + Outreach Google Calendar + Task Flow + Workspaceboard',
+        'proof_required' => 'OPS event/shift/assignment/calendar readback plus sent Message-ID and source archive proof',
+        'owner_question_required' => 'false',
+    ];
+    $draftPath = '/Users/admin/.nationaloutreach-launch/state/outbox/' . $taskFlowKey . '-paulina-completion.approved.json';
+    paulina_write_json($draftPath, [
+        'from' => 'vanessa.sterling@kovaldistillery.com',
+        'from_name' => 'Vanessa Sterling',
+        'to' => ['darla.swango@kovaldistillery.com'],
+        'cc' => ['mark@kovaldistillery.com', 'robert@kovaldistillery.com', 'sonat@kovaldistillery.com'],
+        'subject' => 'Re: Paulina Meat Market event - Sept. 12',
+        'body' => implode("\n", [
+            'Hi Darla,',
+            '',
+            'Confirmed. I updated the Paulina Meat Market Customer Appreciation Event in OPS for Saturday, September 12, and assigned you to the linked COTeam shift.',
+            '',
+            'Setup starts at 10:00 AM, and the event runs from 11:00 AM to 2:30 PM. I also recorded Cranberry Gin, Bourbon, Vodka, lemonade, club soda, the 10x10 tent, and the table in the event notes.',
+            '',
+            'OPS Hub entry:',
+            $opsUrl,
+            '',
+            'Best,',
+            '',
+            'Vanessa',
+            '',
+            'Vanessa Sterling',
+            'Outreach Coordinator',
+            'KOVAL Distillery',
+            '4241 N Ravenswood Ave',
+            'Chicago, IL 60613',
+            '312 878 7988',
+            'http://www.koval-distillery.com',
+            '',
+            'X | Instagram | Facebook',
+        ]),
+        'in_reply_to' => $sourceMessageId,
+        'references' => $sourceMessageId,
+        'source_ref' => $sourceRef,
+        'task_packet' => $taskPacket,
+    ]);
+}
+
+echo json_encode([
+    'event' => $row,
+    'google_sync' => $googleSync,
+    'ops_url' => $opsUrl,
+    'draft' => basename($draftPath),
+    'verification' => $verification,
+    'proof_marker' => $proofMarker,
+], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n";

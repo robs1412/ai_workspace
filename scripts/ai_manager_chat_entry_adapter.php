@@ -245,11 +245,11 @@ function invokePapersWriter(string $body, array $papersConfig, bool $dryRun): ar
     }
     file_put_contents($tempFile, $body);
     $cmd = [
-        '/usr/local/bin/python3.13',
+        '/usr/local/opt/python@3.15/bin/python3.15',
         AI_MANAGER_CHAT_ADAPTER_MCP_ENV,
         'exec',
         '--',
-        '/usr/local/bin/python3.13',
+        '/usr/local/opt/python@3.15/bin/python3.15',
         AI_MANAGER_CHAT_ADAPTER_PAPERS_WRITER,
         '--path',
         $papersConfig['path'],

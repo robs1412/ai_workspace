@@ -7,9 +7,9 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 umask 077
 output="$workspace/tmp/recovery-backup-review/admin-inventory.json"
-/usr/local/bin/python3.13 "$workspace/scripts/recovery_backup/runner.py" estimate \
+/usr/local/opt/python@3.15/bin/python3.15 "$workspace/scripts/recovery_backup/runner.py" estimate \
   --config "$workspace/tmp/recovery-backup-review/disabled-config.json" > "$output"
-/usr/local/bin/python3.13 - "$output" <<'PY'
+/usr/local/opt/python@3.15/bin/python3.15 - "$output" <<'PY'
 import json,sys
 r=json.load(open(sys.argv[1]))
 print(json.dumps({'admin_inventory_complete':True,'unreadable':r['unreadable'],

@@ -88,3 +88,7 @@ Coordinate email work across Frank, Avignon, the National Outreach mailbox, Comm
 - Current class: on-demand coordination role.
 - Status labels: draft, needs input, approved, sent, blocked, filed, or routed.
 - OPS/Portal handoff: create or update the operational task record when email-derived work needs durable follow-up outside the mailbox.
+
+## Unclear email decisions — P07
+
+For Vanessa, Frank, Naomi, Ezra and Avignon email work, use `/Users/werkstatt/workspaceboard/projects/p07/WORKER-ROUTING.md` when an owner judgment or explicit approval is needed. The worker generates the brief/draft and publishes it to decide using the preparation hook. Clear routine emails continue under their existing authority; do not add approval requests for them. Retrieve missing source facts before asking. Preserve current business gates and the actual owner (Avignon/Sonat work to Sonat; The Cultivater to Sonat). A valid signed response returns to the existing worker for in-scope follow-through; comments, incomplete answers, revisions, deferrals and expiry authorize no send. Naomi remains on accounting and its intake pause is unchanged.

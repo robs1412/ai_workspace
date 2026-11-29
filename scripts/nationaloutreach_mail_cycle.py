@@ -1,8 +1,9 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import hashlib
 import imaplib
@@ -50,11 +51,11 @@ LEGACY_MITCH_REPORT_SCRIPT = Path("/Users/werkstatt/ai_workspace/nationaloutreac
 ALLOWED_FROM = {
     "codex@kovaldistillery.com",
     "vanessa.sterling@kovaldistillery.com",
-    "naomi.stern@kovaldistillery.com",
     "ezra.katz@kovaldistillery.com",
 }
 
 FORBIDDEN_FROM = {
+    "naomi.stern@kovaldistillery.com",  # Accounting mailbox owns Naomi since 2026-09-10.
     "nationaloutreach@kovaldistillery.com",
     "nationoutreach@kovaldistillery.com",
     "tastingroom@kovaldistillery.com",
@@ -63,7 +64,6 @@ FORBIDDEN_FROM = {
 VERIFIED_SEND_AS_ALIASES = {
     "codex@kovaldistillery.com",
     "vanessa.sterling@kovaldistillery.com",
-    "naomi.stern@kovaldistillery.com",
     "ezra.katz@kovaldistillery.com",
 }
 
@@ -76,6 +76,7 @@ FROM_DISPLAY_NAMES = {
 
 ROBERT_EMAIL = "robert@kovaldistillery.com"
 SONAT_EMAIL = "sonat@kovaldistillery.com"
+KOVAL_INTERNAL_DOMAINS = {"kovaldistillery.com", "koval-distillery.com"}
 
 SOCIAL_LINKS = {
     "X": "http://www.x.com/kovaldistillery",
@@ -165,10 +166,12 @@ ROUTE_PERSONAS = {
     "marketing-manager": "marketing-manager",
     "security-guard": "security-guard",
     "portal-auth": "Codex / Portal login worker",
+    "portal-reports": "portal",
     "email-coordinator": "email-coordinator",
 }
 
 TASK_FLOW_AUTO_ROUTED_ROUTES = {
+    "portal-reports",
     "outreach-coordinator",
     "internal-communicator",
     "naomi-stern",
@@ -407,7 +410,22 @@ def parse_header_timestamp(value: str) -> Optional[float]:
 
 def read_jsonl_tail(path: Path, max_lines: int = 5000) -> list[dict]:
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()[-max_lines:]
+        if max_lines <= 0:
+            return []
+        # Seek backwards: neither memory nor I/O scales with years of history.
+        with path.open("rb") as handle:
+            handle.seek(0, 2)
+            position = handle.tell()
+            chunks, newlines = [], 0
+            while position > 0 and newlines <= max_lines:
+                size = min(position, 65536)
+                position -= size
+                handle.seek(position)
+                chunk = handle.read(size)
+                chunks.append(chunk)
+                newlines += chunk.count(b"\n")
+            lines = b"".join(reversed(chunks)).splitlines()[-max_lines:]
+            lines = [line.decode("utf-8", errors="replace") for line in lines]
     except (FileNotFoundError, OSError):
         return []
     rows: list[dict] = []
@@ -449,7 +467,8 @@ def build_email_trace_message(**values) -> dict:
 
 def is_direct_owner_instruction_record(record: dict) -> bool:
     sender = sender_email(record.get("from") or "")
-    if sender not in {ROBERT_EMAIL, "sonat@kovaldistillery.com"}:
+    sender_domain = sender.rsplit("@", 1)[-1] if "@" in sender else ""
+    if sender not in {ROBERT_EMAIL, SONAT_EMAIL} and sender_domain not in KOVAL_INTERNAL_DOMAINS:
         return False
     recipients: set[str] = set()
     for field in ("to", "cc"):
@@ -826,6 +845,13 @@ def classify_message(headers: dict[str, str], body: str) -> dict[str, str]:
             "suggestion": "Branded invitation card link points outside the claimed provider. Preserve the source for internal Security Guard review; do not open links, reply, or create an outreach event.",
             "send_allowed": "no",
         }
+    if (sender == "crm@koval-distillery.com"
+            and OVERDUE_REPORT_SUBJECT_RE.match(clean_subject(headers.get("subject", "")))):
+        return {
+            "route": "portal-reports",
+            "suggestion": "Execute Portal report preparation and authorized filing, not staffing or AP invoice intake. Read exact live report_notifications and category requirements; reuse canonical parent taskflow-68cd550dc30b400a and exact-period children for Agent Codex. Vanessa owns COT; Naomi owns finance through accounting/BID. Check OPS/CRM, QBO/BID and Naomi Intake sources before escalating. Completion requires linked submitted report IDs and reviewer notification logs; emailed drafts or refreshed checkpoints alone are not completion. Preserve incomplete monthly obligations and separate review/payment gates.",
+            "send_allowed": "report-workflow-no-generic-ack",
+        }
     if SENSITIVE_PATTERNS.search(combined):
         return {
             "route": "security-guard",
@@ -847,7 +873,7 @@ def classify_message(headers: dict[str, str], body: str) -> dict[str, str]:
     if NAOMI_PATTERNS.search(combined):
         return {
             "route": "naomi-stern",
-            "suggestion": "Route to Naomi Stern for finance-operations triage: cash/control/cadence status, missing sources, and owner decisions. Do not move money or change finance records.",
+            "suggestion": "Route source context to Naomi in BID using accounting@kovaldistillery.com and OPS 378246; do not send as Naomi through National Outreach. Preserve historical source references and check duplicate invoice work. Read docs/email-workers/naomi-accounting.md. Do not move money or change finance records.",
             "send_allowed": "approval-required",
         }
     if sender == ROBERT_EMAIL and DIRECT_FORWARD_INSTRUCTION_PATTERNS.search(combined):
@@ -1241,6 +1267,7 @@ def load_seen_db_first(state_dir: Path, mailbox_lane: str, fallback_path: Path) 
 
 
 def load_active_inbox_db_first(state_dir: Path, mailbox_lane: str, fallback_path: Path) -> dict[str, dict]:
+    local_records = load_active_inbox(fallback_path)
     if mailbox_helpers is not None:
         rows = mailbox_helpers.collect_active_inbox_from_db(mailbox_lane, 6000)
         if rows:
@@ -1269,8 +1296,17 @@ def load_active_inbox_db_first(state_dir: Path, mailbox_lane: str, fallback_path
                     "seen_before": bool(row.get("seen_before")),
                 }
             if records:
-                return records
-    return load_active_inbox(fallback_path)
+                # DB rows own business state; local state owns log deduplication.
+                # Keep local-only entries too, so disappearance can be reconciled.
+                merged = dict(local_records)
+                for source_id, record in records.items():
+                    local = local_records.get(source_id, {})
+                    for key in ("review_fingerprint", "last_active_log_epoch"):
+                        if key in local:
+                            record[key] = local[key]
+                    merged[source_id] = record
+                return merged
+    return local_records
 
 
 def save_active_inbox(path: Path, messages: dict[str, dict]) -> None:
@@ -1503,12 +1539,22 @@ def archive_inbox_messages(
     }
 
 
-def should_log_active_inbox(record: dict, now_ts: float) -> bool:
-    try:
-        last_logged = float(record.get("last_active_log_epoch") or 0)
-    except (TypeError, ValueError):
-        last_logged = 0
-    return last_logged <= 0 or now_ts - last_logged >= ACTIVE_INBOX_LOG_INTERVAL_SECONDS
+def review_state_fingerprint(headers: dict, classification: dict, body: str, status: str) -> str:
+    """Hash stable review inputs; exclude poll timestamps, IMAP sequence and DB metadata."""
+    stable = {
+        "headers": {key: headers.get(key, "") for key in (
+            "message_id", "date", "from", "to", "cc", "subject", "in_reply_to", "references",
+        )},
+        "classification": classification,
+        "body_sha256": hashlib.sha256(body.encode("utf-8", errors="replace")).hexdigest(),
+        "status": status,
+    }
+    return hashlib.sha256(json.dumps(stable, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
+
+
+def should_log_active_inbox(record: dict, now_ts: float, fingerprint: str) -> bool:
+    # Keep now_ts in the signature for callers' cycle bookkeeping, not as a trigger.
+    return not fingerprint or record.get("review_fingerprint") != fingerprint
 
 
 def store_body(body_dir: Path, source_id: str, body: str) -> Path:
@@ -1685,6 +1731,14 @@ def fetch_messages(creds: dict[str, str], state_dir: Path, workspace_root: Path,
                         else ""
                     ),
                 )
+            if task_packet and classification.get("route") == "portal-reports":
+                task_packet["portal_report_notification_ids"] = sorted({
+                    int(value) for value in re.findall(r"(?m)^\s*(\d{7,})\s*$", body)
+                })
+                task_packet["portal_report_workflow"] = True
+                task_packet["requested_deliverable"] = "Prepare exact-period reports, file authorized complete reports, verify linked Portal submission and reviewer delivery; retain exact unresolved data blockers."
+                task_packet["proof_required"] = "report_notifications.report_id + submitted_at; report.submitted=1; reports.new_for_review sent log for the report"
+                task_packet["ops_portal_or_domain_task"] = "Portal notifications " + ",".join(map(str, task_packet["portal_report_notification_ids"]))
             row = {
                 "logged_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                 "worker": "nationaloutreach",
@@ -1704,12 +1758,15 @@ def fetch_messages(creds: dict[str, str], state_dir: Path, workspace_root: Path,
             workspace_row = dict(row)
             workspace_row["body_path"] = workspace_relative_state_path(workspace_body_path, workspace_root)
             active_record = active_records.get(source_id, {}) if inbox_selected else {}
-            already_closed_no_action = str(active_record.get("status") or "").strip().lower() == "no_action_closed"
+            review_fingerprint = review_state_fingerprint(
+                headers, classification, body,
+                "no_action_closed" if (no_action_newsletter or no_action_auth_code) else "active_inbox",
+            )
             should_append_review = (
                 not already_seen
                 or review_old
                 or not inbox_selected
-                or (not already_closed_no_action and should_log_active_inbox(active_record, now_ts))
+                or should_log_active_inbox(active_record, now_ts, review_fingerprint)
             )
             if should_append_review:
                 append_jsonl(review_log, row)
@@ -1767,6 +1824,7 @@ def fetch_messages(creds: dict[str, str], state_dir: Path, workspace_root: Path,
                     "first_seen_at": active_record.get("first_seen_at") or now_iso,
                     "last_seen_at": now_iso,
                     "last_active_log_epoch": now_ts if should_append_review else active_record.get("last_active_log_epoch"),
+                    "review_fingerprint": review_fingerprint,
                     "resolved_at": now_iso if (no_action_newsletter or no_action_auth_code) else active_record.get("resolved_at", ""),
                     "message_id": headers.get("message_id", ""),
                     "date": headers.get("date", ""),
@@ -2057,7 +2115,7 @@ def send_one(creds: dict[str, str], draft_path: Path, sent_dir: Path, failed_dir
                 "status": "clarification_sent",
                 "clarification_email": msg["Message-ID"],
                 "completion_or_blocker_email": "",
-                "next_update": "Robert answered the clarification question.",
+                "next_update": str(task_packet.get("next_update") or "Await the owner reply to the clarification question."),
             }
         else:
             task_packet = {**task_packet, "status": "reported", "completion_or_blocker_email": msg["Message-ID"]}

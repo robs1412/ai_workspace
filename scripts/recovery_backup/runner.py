@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Opt-in, two-destination encrypted recovery backups. No scheduler or deletion API.
 Estimate never invokes a backup program. Production config defaults to disabled.
 Only structured summaries are printed; child output and source paths stay private.

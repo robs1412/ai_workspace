@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Short-lived, code-gated file transfer receiver for AI worker hosts."""
 
 from __future__ import annotations

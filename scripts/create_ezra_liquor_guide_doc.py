@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Create or update Ezra's liquor legal/marketing guide in AI Cloud Google Docs.
 
 This script intentionally uses direct Google API HTTP calls so it does not

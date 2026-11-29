@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Metadata-only source inventory. Never emits individual paths or file contents."""
 import fnmatch, os, stat, time
 from pathlib import Path

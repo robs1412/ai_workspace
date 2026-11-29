@@ -211,7 +211,7 @@ function open_tracktime_shift_rows(string $from, string $to, array $groupIds): a
             'time' => time_label($row['start_time'] ?? '', $row['end_time'] ?? ''),
             'group' => $groupMap[$groupId] ?? ('Group #' . $groupId),
             'notes' => product_prep_note($row['notes'] ?? ''),
-            'link' => 'https://www.koval-distillery.com/ops/index.php?view=shifts&focus=' . $shiftId,
+            'link' => 'https://www.koval-distillery.com/ops/index.php?view=open_shifts&from=' . rawurlencode((string) $row['start_date']) . '&to=' . rawurlencode((string) $row['start_date']),
         ];
     }
     return $openRows;
@@ -420,7 +420,7 @@ if ($date->format('N') === '1') {
         }
         $html = '<!doctype html><html><body style="font-family:Arial,sans-serif;">'
             . '<p>Hi team,</p>'
-            . '<p>These store and tasting room shifts are open in OPS for the next four weeks. Please claim coverage in OPS if you can take one.</p>'
+            . '<p>These store and tasting room shifts are open in OPS for the next four weeks. Use the OPS link to review them, then contact Mark or Vanessa if you can cover one. Manager approval is required before assignment.</p>'
             . '<table border="1" cellpadding="6" cellspacing="0" style="border-collapse:collapse;font-family:Arial,sans-serif;font-size:13px;">'
             . '<thead><tr style="background:#f2f2f2;"><th>Date</th><th>Time</th><th>Category</th><th>Shift</th><th>Notes</th><th>Link</th></tr></thead><tbody>'
             . $tableRows . '</tbody></table>'
@@ -430,7 +430,7 @@ if ($date->format('N') === '1') {
         $plain = [
             'Hi team,',
             '',
-            'These store and tasting room shifts are open in OPS for the next four weeks. Please claim coverage in OPS if you can take one.',
+            'These store and tasting room shifts are open in OPS for the next four weeks. Use the OPS link to review them, then contact Mark or Vanessa if you can cover one. Manager approval is required before assignment.',
             '',
             'Date | Time | Category | Shift | Notes | Link',
         ];

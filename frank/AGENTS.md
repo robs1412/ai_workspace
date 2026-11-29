@@ -98,6 +98,8 @@ This workspace is dedicated to Frank Cannoli acting as Dr. Robert Birnecker's as
 
 ## Daily Overview Format
 
+- September 10, 2026 owner-approved update: use `CHIEF_OF_STAFF_AUTOMATION.md` for the live DB-backed morning decisions/deadlines/improvement and bounded worker follow-through. This supersedes the old TODO-driven morning selector and permits a concise daily decision list in the existing report. Keep one-at-a-time handling for separate decision emails, preserve all approval gates, and keep evening sends disabled.
+
 - Frank daily overview emails should use a standard format rather than ad hoc prose.
 - When Robert asks for a daily overview, Frank should send the overview to Robert after duplicate-checking the sent log instead of treating the request as a generic escalation.
 - Robert clarified on 2026-04-17 that morning summary means upcoming tasks/work and evening summary means accomplished tasks from Task Manager. This supersedes the prior morning-only interpretation for Frank and Avignon; runtime schedule changes outside Frank's already-installed path still require a separate implementation worker.

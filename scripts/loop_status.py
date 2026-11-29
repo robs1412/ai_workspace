@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Aggregate read-only loop engineering status for recursive/task-mode work."""
 
 from __future__ import annotations
@@ -118,7 +118,7 @@ def monitor_summary() -> dict[str, Any]:
 def git_summary() -> dict[str, Any]:
     plan = run_json_command(
         [
-            "/usr/local/bin/python3.13",
+            "/usr/local/opt/python@3.15/bin/python3.15",
             "scripts/git_hygiene_inventory.py",
             "--root",
             "/Users/werkstatt",
@@ -145,7 +145,7 @@ def git_summary() -> dict[str, Any]:
 def git_dirty_review_summary() -> dict[str, Any]:
     return run_json_command(
         [
-            "/usr/local/bin/python3.13",
+            "/usr/local/opt/python@3.15/bin/python3.15",
             "scripts/git_dirty_repo_reviewer.py",
             "status",
             "--json",
@@ -211,7 +211,7 @@ def latest_recursive_artifacts() -> dict[str, Any]:
 def packet_review_summary() -> dict[str, Any]:
     return run_json_command(
         [
-            "/usr/local/bin/python3.13",
+            "/usr/local/opt/python@3.15/bin/python3.15",
             "scripts/task_flow_proof_repair_packet_reviewer.py",
             "status",
             "--json",
@@ -254,7 +254,7 @@ def build_status() -> dict[str, Any]:
         "mutation_allowed": False,
         "workspaceboard_monitor": monitor_summary(),
         "proposal_executor": run_json_command(
-            ["/usr/local/bin/python3.13", "scripts/recursive_proposal_executor.py", "status", "--json"],
+            ["/usr/local/opt/python@3.15/bin/python3.15", "scripts/recursive_proposal_executor.py", "status", "--json"],
             timeout=60,
         ),
         "git_hygiene": git_summary(),

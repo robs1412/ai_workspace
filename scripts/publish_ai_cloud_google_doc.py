@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Create or update a Google Doc in the AI Cloud shared drive.
 
 Uses the approved local OAuth client/token pair. This script does not print

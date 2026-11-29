@@ -1,16 +1,20 @@
 # Distributor Prospecting Guidance
 
-Last Updated: 2026-04-30
+Last Updated: 2026-08-05
 
-Source: Sonat direct Avignon email, subject `Prospective distributor email`, received 2026-04-27. Keep the private source in mailbox state; this file is the durable working template for future Avignon drafts.
+Controlling source: Sonat direct Avignon email, subject `Prospective distributor email`, received 2026-08-05, Message-ID `<CALbLtzzTh+yPeeSE_4r9+EGamMk0zQT+D+x=o_+u8azKA1CdPA@mail.gmail.com>`. The earlier 2026-04-27 source remains background only. Keep the private source text in mailbox state; this file records how Avignon must use it.
 
 ## When To Use
 
 Use this when Sonat asks Avignon to draft an email to a prospective distributor.
 
-The output should be a draft for Sonat to review unless Sonat separately approves an external send target and final text.
+When Sonat asks for the prospective-distributor sample email, return the exact text from the controlling 2026-08-05 source. Do not paraphrase it, merge it with the older expanded version, or add unsupported market or portfolio claims unless Sonat asks for edits.
 
-## Default Structure
+The output remains a draft for Sonat to review unless Sonat separately approves an external recipient and final send text.
+
+## Optional Expansion Structure
+
+Use this section only when Sonat asks Avignon to adapt or expand the controlling sample rather than return it unchanged.
 
 1. Open directly to the named distributor/contact.
 2. Say Sonat has followed the portfolio and sees a possible fit between the companies.

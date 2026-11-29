@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Refresh the local MCP runtime bearer token from an approved packet.
 
 The refresh packet remains in Frank Gmail. This script reads the exact packet

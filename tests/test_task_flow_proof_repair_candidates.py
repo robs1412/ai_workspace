@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Regression coverage for read-only Task Flow proof repair candidates."""
 
 from __future__ import annotations

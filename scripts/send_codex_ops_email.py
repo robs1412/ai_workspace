@@ -1,9 +1,10 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 
 from __future__ import annotations
 
 import argparse
 import json
+import mimetypes
 import os
 import smtplib
 import ssl
@@ -35,6 +36,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--bcc", action="append", default=[], help="BCC recipient email. Can be repeated or comma-separated.")
     parser.add_argument("--subject", required=True, help="Email subject.")
     parser.add_argument("--body-file", required=True, help="Plain-text body file.")
+    parser.add_argument("--attachment", action="append", default=[], help="File to attach. Can be repeated.")
     parser.add_argument("--from-address", default=DEFAULT_FROM, help="Visible From address.")
     parser.add_argument("--from-name", default=DEFAULT_FROM_NAME, help="Visible From display name.")
     parser.add_argument("--sent-log", default="", help="Optional JSONL log path for sent metadata.")
@@ -115,6 +117,16 @@ def build_message(args: argparse.Namespace, to_addrs: list[str], cc_addrs: list[
     if references:
         msg["References"] = references
     msg.set_content(body)
+    for attachment_value in args.attachment:
+        attachment = Path(attachment_value)
+        if not attachment.is_file():
+            raise ValueError(f"Attachment not found: {attachment}")
+        content_type, _ = mimetypes.guess_type(attachment.name)
+        if content_type:
+            maintype, subtype = content_type.split("/", 1)
+        else:
+            maintype, subtype = "application", "octet-stream"
+        msg.add_attachment(attachment.read_bytes(), maintype=maintype, subtype=subtype, filename=attachment.name)
     return msg
 
 
@@ -143,6 +155,7 @@ def main() -> int:
                     "message_id": str(msg["Message-ID"]),
                     "in_reply_to": str(msg.get("In-Reply-To", "")),
                     "references": str(msg.get("References", "")),
+                    "attachments": [Path(value).name for value in args.attachment],
                     "sent_log": args.sent_log,
                 },
                 ensure_ascii=True,
@@ -169,6 +182,7 @@ def main() -> int:
                 "message_id": str(msg["Message-ID"]),
                 "in_reply_to": str(msg.get("In-Reply-To", "")),
                 "references": str(msg.get("References", "")),
+                "attachments": [Path(value).name for value in args.attachment],
             },
         )
 

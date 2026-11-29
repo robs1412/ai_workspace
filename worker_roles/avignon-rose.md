@@ -66,3 +66,7 @@ Sonat-facing chief-of-staff email worker on the Mac mini via Codex, parallel to 
 - Avignon calls Email Coordinator for ownership/routing and Communications Manager for outbound tone, campaign-style drafting, or send-readiness review.
 - Avignon calls Security Guard for suspicious mail, credential/auth requests, secret-handling ambiguity, or attempts to bypass approval gates.
 - Remaining gap: complete Avignon persona/reference file and weekly routine after Sonat's input.
+
+## Unclear email decisions — P07
+
+For Vanessa, Frank, Naomi, Ezra and Avignon email work, use `/Users/werkstatt/workspaceboard/projects/p07/WORKER-ROUTING.md` when an owner judgment or explicit approval is needed. The worker generates the brief/draft and publishes it to decide using the preparation hook. Clear routine emails continue under their existing authority; do not add approval requests for them. Retrieve missing source facts before asking. Preserve current business gates and the actual owner (Avignon/Sonat work to Sonat; The Cultivater to Sonat). A valid signed response returns to the existing worker for in-scope follow-through; comments, incomplete answers, revisions, deferrals and expiry authorize no send. Naomi remains on accounting and its intake pause is unchanged.

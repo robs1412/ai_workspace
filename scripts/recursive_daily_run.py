@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Run the recursive improvement daily proof loop with durable readback."""
 
 from __future__ import annotations
@@ -154,14 +154,14 @@ def main(argv: list[str]) -> int:
     args = parse_args(argv)
     server_health_result = run_command(
         [
-            "/usr/local/bin/python3.13",
+            "/usr/local/opt/python@3.15/bin/python3.15",
             "scripts/server_health_auto_runner.py",
             "--print-json",
         ],
         timeout=60,
     )
     server_health = parse_json_stdout(server_health_result)
-    queue_command = ["/usr/local/bin/python3.13", "scripts/recursive_proposal_queue.py", "--json"]
+    queue_command = ["/usr/local/opt/python@3.15/bin/python3.15", "scripts/recursive_proposal_queue.py", "--json"]
     mode = "weekly-refresh" if args.refresh_historical else "daily"
     if not args.refresh_historical:
         queue_command.insert(-1, "--skip-historical-benchmark-refresh")
@@ -176,7 +176,7 @@ def main(argv: list[str]) -> int:
         auto_executed = True
         execute_result = run_command(
             [
-                "/usr/local/bin/python3.13",
+                "/usr/local/opt/python@3.15/bin/python3.15",
                 "scripts/recursive_proposal_executor.py",
                 "execute",
                 "--proposal-id",
@@ -191,7 +191,7 @@ def main(argv: list[str]) -> int:
         outcome = "approval_required"
 
     status_result = run_command(
-        ["/usr/local/bin/python3.13", "scripts/recursive_proposal_executor.py", "status", "--json"],
+        ["/usr/local/opt/python@3.15/bin/python3.15", "scripts/recursive_proposal_executor.py", "status", "--json"],
         timeout=60,
     )
     status = parse_json_stdout(status_result)

@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 
 from __future__ import annotations
 
@@ -78,12 +78,17 @@ def decode_value(value: str) -> str:
 
 def load_credentials(path: Path, mail_server: str = "") -> dict[str, str]:
     values: dict[str, str] = {}
+    unlabeled: list[str] = []
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         if ":" not in line:
+            if line.strip():
+                unlabeled.append(line.strip())
             continue
         key, value = line.split(":", 1)
         values[key.strip().lower()] = value.strip()
     user = values.get("user", "")
+    if not user and unlabeled and "@" in unlabeled[0]:
+        user = unlabeled[0]
     password = values.get("app password") or values.get("app pw") or values.get("app-pw") or values.get("app_pw") or values.get("password") or ""
     server = mail_server or values.get("mail server", "") or "imap.gmail.com"
     if not user or not password:

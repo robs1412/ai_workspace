@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Build a narrow context packet for recursive loop task-mode startup.
 
 The packet is read-only. It summarizes current loop state, source artifacts,
@@ -59,7 +59,7 @@ def artifact_meta(path: Path, max_age_hours: float) -> dict[str, Any]:
 
 def refresh_loop_status() -> dict[str, Any]:
     proc = subprocess.run(
-        ["/usr/local/bin/python3.13", "scripts/loop_status.py"],
+        ["/usr/local/opt/python@3.15/bin/python3.15", "scripts/loop_status.py"],
         cwd=ROOT,
         check=False,
         capture_output=True,
@@ -69,11 +69,11 @@ def refresh_loop_status() -> dict[str, Any]:
     if proc.returncode != 0:
         return {
             "ok": False,
-            "command": ["/usr/local/bin/python3.13", "scripts/loop_status.py"],
+            "command": ["/usr/local/opt/python@3.15/bin/python3.15", "scripts/loop_status.py"],
             "returncode": proc.returncode,
             "error": safe_text(proc.stderr or proc.stdout),
         }
-    return {"ok": True, "command": ["/usr/local/bin/python3.13", "scripts/loop_status.py"]}
+    return {"ok": True, "command": ["/usr/local/opt/python@3.15/bin/python3.15", "scripts/loop_status.py"]}
 
 
 def approval_gates(status: dict[str, Any]) -> dict[str, Any]:

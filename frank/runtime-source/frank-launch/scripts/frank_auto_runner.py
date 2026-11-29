@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 
 from __future__ import annotations
 
@@ -90,7 +90,7 @@ def run_task_flow_due_runner(dry_run: bool = False) -> dict | None:
     TASK_FLOW_DUE_RUNNER_STATE.chmod(0o600)
     try:
         result = subprocess.run(
-            ["/usr/local/bin/python3.13", str(TASK_FLOW_DUE_RUNNER), "--notify-robert"],
+            ["/usr/local/opt/python@3.15/bin/python3.15", str(TASK_FLOW_DUE_RUNNER), "--notify-robert"],
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -311,23 +311,44 @@ def decode_value(value: str) -> str:
 
 
 def load_automation_log(path: Path) -> dict[str, list[dict]]:
+    """Keep latest state plus a prior route reference needed for thread dedupe."""
     records: dict[str, list[dict]] = {}
+    routes: dict[str, dict] = {}
     if not path.exists():
         return records
-    with path.open(encoding="utf-8") as handle:
+    with path.open(encoding="utf-8", errors="replace") as handle:
         for line in handle:
-            line = line.strip()
-            if not line:
-                continue
             try:
                 row = json.loads(line)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, ValueError):
                 continue
-            source_message_id = normalize_message_id(row.get("source_message_id", ""))
+            if not isinstance(row, dict):
+                continue
+            source_message_id = normalize_message_id(str(row.get("source_message_id") or ""))
             if not source_message_id:
                 continue
-            records.setdefault(source_message_id, []).append(row)
+            records[source_message_id] = [row]
+            if row.get("routed_session_id"):
+                routes[source_message_id] = row
+    for source_id, route in routes.items():
+        if not records[source_id][-1].get("routed_session_id"):
+            records[source_id].insert(0, route)
     return records
+
+
+
+def automation_action_changed(previous: dict, current: dict) -> bool:
+    """Compare business state, not timestamps or derived trace packets.
+
+    Call this AFTER monitoring/closeout checks; it only suppresses duplicate writes.
+    Failed trace writes remain eligible for retry on the next cycle.
+    """
+    if not previous or previous.get("task_flow_record_error"):
+        return True
+    ignored = {"logged_at", "checked_at", "machine", "task_packet", "task_flow_record_error"}
+    def state(row):
+        return {key: value for key, value in row.items() if key not in ignored}
+    return state(previous) != state(current)
 
 
 def append_automation_log(path: Path, row: dict) -> None:
@@ -1808,11 +1829,12 @@ def main() -> int:
                         if key in previous:
                             action[key] = previous[key]
                     action.update(monitor_result)
-                    if not args.dry_run:
-                        append_automation_log(Path(args.automation_log), action)
-                    record_task_flow_event(action, "frank_previous_message_reconciled")
-                    record_frank_email_trace_event(state_dir, action)
-                    actions.append(action)
+                    if automation_action_changed(previous, action):
+                        if not args.dry_run:
+                            append_automation_log(Path(args.automation_log), action)
+                        record_task_flow_event(action, "frank_previous_message_reconciled")
+                        record_frank_email_trace_event(state_dir, action)
+                        actions.append(action)
                     continue
 
                 classification, metadata = classify_message(

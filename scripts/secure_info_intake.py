@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Private source-info intake helper.
 
 Moves files from the approved private inbox into archive/processed storage and

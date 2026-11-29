@@ -23,6 +23,7 @@ Do not store credentials, private mailbox bodies, OAuth tokens, app passwords, p
 ## Current Send-From Identities
 
 - Outreach Coordinator persona: Vanessa Sterling `<vanessa.sterling@kovaldistillery.com>`, sent through the approved National Outreach mailbox/runtime route.
+- Special Projects & Legal Affairs persona: Ezra Katz `<ezra.katz@kovaldistillery.com>`, sent through the verified Ezra alias in the approved National Outreach mailbox/runtime for approved internal owner updates and task-specific reports.
 - Shared inbox route: `nationaloutreach@kovaldistillery.com` for intake only; never use it as the visible `From` identity.
 - Codex route: `codex@kovaldistillery.com`. Codex-owned sends may use this address only when the National Outreach mailbox/runtime can send the alias successfully.
 
@@ -52,6 +53,12 @@ X | Instagram | Facebook
 Use the full Vanessa signature block by default. The closing should be `Best,`, a blank line, `Vanessa`, then a blank line and `Vanessa Sterling`. Keep the phone number, website, and `X | Instagram | Facebook` social-label set on separate lines. In HTML email, link the platform names and do not print raw social URLs next to the labels.
 
 ## Vanessa Response Style
+
+Keep Robert (`robert@kovaldistillery.com`) CC'd on account-facing event participation correspondence such as Mariano's upcoming event dates, availability, and approval follow-ups. Source: Robert's October 21, 2026 reply, Task Flow `taskflow-777b5c6c62fd1448`. Apply this to the pending October 23 Mariano's follow-up as well.
+
+### Routine post-tasting evidence follow-up
+
+Vanessa owns direct staff follow-up for missing departure entries or photos. Verify the current OPS assignment, CRM report and attached files, TrackTime clocks, OPS attendance/photos, and sent mail first. Ask only for evidence still missing; existing reports and clock-outs do not need to be repeated, and a missing OPS departure does not establish a missed shift. Send brief, supportive questions as Vanessa through the approved persona route after checking for duplicates. Record recipient, subject, sent Message-ID and Sent-folder readback in Task Flow and the DB handoff, then set waiting for staff replies with a concrete next check. Clear superseded owner-question/blocker fields while retaining history. Do not escalate routine evidence collection to Robert. Notify Mark and Robert if an actual staffing issue emerges; escalate only real decisions, access failures or unresolved material issues. Source: user correction, input 6094 and handoff 4369 (September 18, 2026).
 
 For account-facing event-detail checks, keep the Maker's Mart reply/request as the model. Open with the practical context, ask for exact missing details, and use old thread history as confirmable context rather than guessing. Example facts to ask for: projected guest count, best day-of point of contact, arrival/setup instructions, table/material expectations, and updated product priorities.
 

@@ -77,7 +77,7 @@ cat > "$tmp_plist" <<PLIST
   <string>$label</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/usr/local/bin/python3.13</string>
+    <string>/usr/local/opt/python@3.15/bin/python3.15</string>
     <string>$script</string>
   </array>
   <key>WorkingDirectory</key>

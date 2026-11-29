@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Metadata-only server health runner with bounded memory/process readback."""
 
 from __future__ import annotations
@@ -212,9 +212,8 @@ def build_report(record: dict[str, Any]) -> str:
 
 
 def append_jsonl(path: Path, row: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(row, sort_keys=True) + "\n")
+    from health_log_rotation import append_health_jsonl
+    append_health_jsonl(path, row)
 
 
 def parse_args() -> argparse.Namespace:

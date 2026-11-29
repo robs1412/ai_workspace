@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Read-only Gmail export CLI.
 
 Exports messages matching an explicit Gmail search query as `.eml` plus JSON

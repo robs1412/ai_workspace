@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Find source-backed Task Flow proof repair candidates without mutation."""
 
 from __future__ import annotations

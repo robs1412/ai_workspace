@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 
 from __future__ import annotations
 
@@ -23,6 +23,8 @@ DEFAULT_SENT_LOG_PATH = Path("/Users/werkstatt/ai_workspace/runtime/workspaceboa
 DEFAULT_SEND_SCRIPT = Path("/Users/werkstatt/ai_workspace/scripts/send_codex_ops_email.py")
 DEFAULT_THRESHOLD_HOURS = 24
 DEFAULT_COOLDOWN_HOURS = 24
+RECOVERY_COVERAGE_KEY = "taskflow-recovery-accountability-20260911"
+RECOVERY_COVERAGE_READER = Path(__file__).with_name("workspaceboard_recovery_coverage.php")
 RECIPIENTS = {
     1: ("Robert", "robert@kovaldistillery.com"),
     3: ("Sonat", "sonat@kovaldistillery.com"),
@@ -88,6 +90,60 @@ def nested_work_state(session: dict) -> dict:
     return work_state if isinstance(work_state, dict) else {}
 
 
+def is_internal_worker_recovery(session: dict) -> bool:
+    """Identify generated recovery requests; coverage determines reminder eligibility."""
+    work_state = nested_work_state(session)
+    session_id = str(session.get("id") or session.get("session_id") or "").strip()
+    blocker = str(work_state.get("blocker_text") or session.get("blocker") or "").strip()
+    question = str(work_state.get("owner_question") or session.get("owner_question") or "").strip()
+    persona = str(work_state.get("escalation_persona") or session.get("escalation_persona") or "").strip()
+    return bool(session_id) and (
+        persona == "Task Manager"
+        and question.startswith("Task Manager: restart or reuse a visible worker for ")
+        and blocker == (
+            f"Session {session_id} is closed/finished before completion proof; "
+            "the visible worker is not live and must be restarted or rerouted."
+        )
+    )
+
+
+def read_recovery_coverage() -> dict:
+    """Read only the exact accountability packet; failures cannot hide recovery work."""
+    try:
+        result = subprocess.run(
+            ["php", str(RECOVERY_COVERAGE_READER)],
+            capture_output=True, text=True, timeout=15, check=True,
+        )
+        packet = json.loads(result.stdout)
+        return packet if isinstance(packet, dict) else {}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+
+
+def has_live_recovery_coverage(session: dict, packet: dict, status: dict, now: datetime) -> bool:
+    if packet.get("dedupe_key") != RECOVERY_COVERAGE_KEY:
+        return False
+    if packet.get("status") not in {"scheduled", "waiting", "working", "routed"}:
+        return False
+    session_id = str(session.get("id") or session.get("session_id") or "")
+    covered = packet.get("recovery_session_ids")
+    deadline = parse_time(str(packet.get("next_check_at") or ""))
+    supervisor = str(packet.get("supervisor_session") or packet.get("workspaceboard_session") or "")
+    if not session_id or not isinstance(covered, list) or session_id not in covered:
+        return False
+    if deadline is None or deadline <= now or not supervisor:
+        return False
+    managers = status.get("managed_sessions")
+    candidates = list(managers) if isinstance(managers, list) else []
+    candidates.append(status.get("task_manager_session"))
+    return any(
+        isinstance(row, dict)
+        and str(row.get("id") or row.get("session_id") or "") == supervisor
+        and row.get("runtime_status") == "live"
+        for row in candidates
+    )
+
+
 def session_taskflow_keys(session: dict) -> set[str]:
     work_state = nested_work_state(session)
     keys = {
@@ -131,7 +187,7 @@ def taskflow_text_has_message_id(text: str) -> bool:
     return re.search(r"<[^<>\s]+@[^<>\s]+>", text) is not None
 
 
-def taskflow_closeout_for_session(session: dict, items: list[dict]) -> dict | None:
+def taskflow_closeout_for_session(session: dict, items: list[dict], *, recovery_requires_completion: bool = False) -> dict | None:
     session_id = str(session.get("id") or session.get("session_id") or "").strip()
     taskflow_keys = session_taskflow_keys(session)
     if not session_id and not taskflow_keys:
@@ -146,6 +202,14 @@ def taskflow_closeout_for_session(session: dict, items: list[dict]) -> dict | No
         effective = str(item.get("effective_status") or "").strip().lower()
         completion = str(item.get("completion_or_blocker_email") or "").strip()
         verification = str(item.get("verification_readback") or "").strip()
+        if recovery_requires_completion:
+            # A status email can report unfinished work. It cannot stand in for
+            # completion when the recovery supervisor is missing or overdue.
+            if status not in {"completed", "closed_with_proof", "no_action_closed"} or not verification:
+                continue
+            incomplete_markers = ("blocked_report_sent", "still working", "clarification_sent", "waiting for", "no reply needed")
+            if any(marker in verification.lower() for marker in incomplete_markers):
+                continue
         proof = completion or verification
         sent_clarification = status in {"clarification_sent", "waiting", "waiting_owner_decision", "waiting_owner_input"} and taskflow_text_has_message_id(completion)
         if status in closeout_statuses or effective in {"closed", "completed"} or sent_clarification:
@@ -227,6 +291,16 @@ def build_message(session: dict, blocked_at: datetime, age_hours: float) -> str:
     title = str(session.get("title") or "Blocked Workspaceboard item").strip()
     workspace = str(session.get("workspace_key") or "").strip()
     session_id = str(session.get("id") or "").strip()
+    if is_internal_worker_recovery(session):
+        return "\n".join([
+            "Codex follow-through is overdue/unassigned; no business facts requested.", "",
+            f"Item: {title}", f"Workspace: {workspace}", f"Session: {session_id}",
+            f"Blocked since: {blocked_at.astimezone().isoformat(timespec='minutes')}",
+            f"Age: {age_hours:.1f} hours", "",
+            "A live supervisor with a current, dated recovery assignment could not be verified.",
+            "Codex/Task Manager owns recovering this work and verifying its outcome.",
+            "The task remains open; this notice exposes the follow-through gap.",
+        ])
     lines = [
         "This Workspaceboard item has been blocked for more than 24 hours.",
         "",
@@ -253,7 +327,7 @@ def send_email(args: argparse.Namespace, to_addr: str, subject: str, body: str) 
         body_path = Path(handle.name)
     try:
         command = [
-            "/usr/local/bin/python3.13",
+            "/usr/local/opt/python@3.15/bin/python3.15",
             str(args.send_script),
             "--creds-file",
             str(args.creds_file),
@@ -315,9 +389,21 @@ def main() -> int:
     status = request_json("GET", f"{args.api_base.rstrip('/')}/api/status")
     blocked = status.get("blocked_sessions") if isinstance(status.get("blocked_sessions"), list) else []
     taskflow_items = taskflow_report_items(args) if blocked else []
+    recovery_coverage = read_recovery_coverage() if any(
+        isinstance(row, dict) and is_internal_worker_recovery(row) for row in blocked
+    ) else {}
     results = []
     for session in blocked:
         if not isinstance(session, dict):
+            continue
+        if is_internal_worker_recovery(session) and has_live_recovery_coverage(session, recovery_coverage, status, now):
+            results.append({
+                "session_id": session.get("id") or session.get("session_id"),
+                "action": "skip_supervised_worker_recovery",
+                "reason": "Exact recovery assignment has a future check and a verified live supervisor.",
+                "next_check_at": recovery_coverage.get("next_check_at"),
+                "coverage_key": RECOVERY_COVERAGE_KEY,
+            })
             continue
         blocked_at = session_blocked_at(session)
         if blocked_at is None:
@@ -332,7 +418,10 @@ def main() -> int:
         if cooldown_hours is not None and cooldown_hours < args.cooldown_hours:
             results.append({"session_id": session.get("id"), "action": "skip_cooldown", "age_hours": round(age_hours, 2), "cooldown_hours": round(cooldown_hours, 2)})
             continue
-        closeout = taskflow_closeout_for_session(session, taskflow_items)
+        closeout = taskflow_closeout_for_session(
+            session, taskflow_items,
+            recovery_requires_completion=is_internal_worker_recovery(session),
+        )
         if isinstance(closeout, dict) and closeout.get("reason") == "task-flow-closeout-proof":
             results.append({
                 "session_id": session.get("id"),
@@ -349,7 +438,7 @@ def main() -> int:
                 "reason": "task-flow-closeout-proof",
                 "proof": closeout,
             }
-            append_log(log_path, {
+            suppression_log = {
                 "logged_at": now.isoformat(),
                 "session_id": session.get("id"),
                 "workspace_key": session.get("workspace_key"),
@@ -360,7 +449,9 @@ def main() -> int:
                 "suppressed": True,
                 "reason": "task-flow-closeout-proof",
                 "proof": closeout,
-            })
+            }
+            if not args.dry_run:
+                append_log(log_path, suppression_log)
             continue
         user_id, user_label, to_addr = recipient_for_session(session)
         delivery_gate = recipient_delivery_gate(user_id, log_path, now)
@@ -394,7 +485,9 @@ def main() -> int:
             "message_id": row["message_id"],
             "route_signature": route_signature,
         }
-        append_log(log_path, row)
+        if not args.dry_run:
+            append_log(log_path, row)
+            write_state(state_path, state)
         results.append({"session_id": session.get("id"), "action": "email", "ok": row["ok"], "message_id": row["message_id"]})
     state["updated_at"] = now.isoformat()
     if not args.dry_run:

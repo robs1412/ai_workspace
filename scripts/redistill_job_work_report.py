@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Infer job/work design signals from the Re-Distill email export."""
 
 from __future__ import annotations

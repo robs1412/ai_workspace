@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Compact memory diagnostics for Codex/Workspaceboard workers.
 
 This intentionally avoids printing full process arguments because Codex prompts

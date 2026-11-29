@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Direct Gmail exports for ERTC discovery gaps / privilege checks."""
 from __future__ import annotations
 

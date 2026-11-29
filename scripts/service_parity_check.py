@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Check source/runtime/deployment parity for local AI service surfaces."""
 
 from __future__ import annotations
@@ -650,12 +650,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--fix-ai-health-interpreter",
         action="store_true",
-        help="Replace only the first /usr/bin/python3 in the AI Health system plist with /usr/local/bin/python3.13 when permissions allow.",
+        help="Replace only the first /usr/bin/python3 in the AI Health system plist with /usr/local/opt/python@3.15/bin/python3.15 when permissions allow.",
     )
     parser.add_argument(
         "--fix-installed-interpreters",
         action="store_true",
-        help="Patch writable installed runtime Python shebangs and shell wrapper Python calls to /usr/local/bin/python3.13. Does not edit plists.",
+        help="Patch writable installed runtime Python shebangs and shell wrapper Python calls to /usr/local/opt/python@3.15/bin/python3.15. Does not edit plists.",
     )
     parser.add_argument(
         "--fail-on-drift",

@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import BooleanObject, NameObject
+from pypdf.generic import NameObject, NumberObject
 
 
 BLANK = Path("tmp/utah-sond/2026_Product_Listing_Application_blank.pdf")
@@ -31,6 +31,40 @@ COMMON = {
 
 
 PRODUCTS = [
+    {
+        "slug": "koval-dry-gin",
+        "fields": {
+            "Dropdown1": "L- Limited",
+            "Text2": "KOVAL Dry Gin",
+            "Text3": "850786006075",
+            "Text4": "225-30772-75",
+            "Dropdown5": "Gin",
+            "Text6": "750",
+            "Text10": "47",
+            "Text11": "94",
+            "Text12": "3.31",
+            "Text13": "3.31",
+            "Text14": "9.45",
+            "Text24": "11.0",
+            "Text25": "8.5",
+            "Text26": "10.0",
+            "Text27": "18.74",
+            "Text28": "6",
+            "Text29": "20",
+            "Text30": "100",
+            "Text31": "50 cases",
+            "Text36": "108.00",
+            "Text39": "29.30",
+            "Text44": "TBD - confirm with Vine Lore and Utah Special Order history",
+            "Text45": "Existing Utah Special Order item 030772. Attach the DABS Sales Analysis history for the status-change application.",
+            "Text48": "Attach current multi-state performance benchmarks from the approved sales report.",
+            "Text49": "Utah gin consumers, retailers, and licensees seeking an organic craft dry gin.",
+            "Text50": "94 proof; organic grain; classic cocktail utility; existing Utah demand as item 030772.",
+            "Text51": "Awards/press available on request.",
+            "Text57": "Special Order demand already exists; Limited status adds retail access in the $29-$32 craft tier.",
+            "Text58": "Utah item 030772 has in-state demand. A 6x750 pack, competitive shelf price, and market support fit a Limited listing.",
+        },
+    },
     {
         "slug": "koval-rye",
         "fields": {
@@ -136,26 +170,45 @@ CHECKED = {
 }
 
 
+MULTILINE_FIELDS = {"Text45", "Text48", "Text49", "Text50", "Text51", "Text56", "Text57", "Text58"}
+
+
 def fill_pdf(product: dict[str, object]) -> Path:
     reader = PdfReader(str(BLANK))
     writer = PdfWriter()
     writer.append(reader)
-    if "/AcroForm" in reader.trailer["/Root"]:
-        writer._root_object.update({NameObject("/AcroForm"): reader.trailer["/Root"]["/AcroForm"]})
-        writer.set_need_appearances_writer(True)
-        writer._root_object["/AcroForm"].update({NameObject("/NeedAppearances"): BooleanObject(True)})
 
     fields = dict(COMMON)
     fields.update(product["fields"])  # type: ignore[arg-type]
+    for name in MULTILINE_FIELDS:
+        if name in fields:
+            fields[name] = (fields[name], "/TiRo", 8)
     fields.update(CHECKED)
 
     for page in writer.pages:
-        writer.update_page_form_field_values(page, fields, auto_regenerate=True)
-        for annot_ref in page.get("/Annots", []):
+        annotations = list(page.get("/Annots", []))
+        for annot_ref in annotations:
+            annot = annot_ref.get_object()
+            if annot.get("/T") in MULTILINE_FIELDS:
+                annot[NameObject("/Ff")] = NumberObject(int(annot.get("/Ff", 0)) | 4096)
+
+        writer.update_page_form_field_values(page, fields, auto_regenerate=False, flatten=True)
+        for annot_ref in annotations:
             annot = annot_ref.get_object()
             name = annot.get("/T")
             if name in CHECKED:
                 annot.update({NameObject("/V"): NameObject(CHECKED[name]), NameObject("/AS"): NameObject(CHECKED[name])})
+            if annot.get("/FT") == "/Ch" and "/AP" in annot and "/N" in annot["/AP"]:
+                appearance = annot["/AP"]["/N"].get_object()
+                width = float(appearance["/BBox"][2])
+                height = float(appearance["/BBox"][3])
+                white_background = f"q 1 g 1 1 {max(width - 2, 0):.2f} {max(height - 2, 0):.2f} re f Q\n".encode()
+                appearance.set_data(white_background + appearance.get_data())
+        if "/Annots" in page:
+            del page["/Annots"]
+
+    if "/AcroForm" in writer._root_object:
+        del writer._root_object["/AcroForm"]
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     out_path = OUT_DIR / f"2026_Product_Listing_Application_{product['slug']}.pdf"

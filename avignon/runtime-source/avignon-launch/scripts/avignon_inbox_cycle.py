@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 
 from __future__ import annotations
 
@@ -122,14 +122,18 @@ def task_flow_status_from_action(action: dict) -> str:
     current_state = str(action.get("current_state") or "")
     decision = str(action.get("decision") or "")
     classification = str(action.get("classification") or "")
-    if current_state in {"completed_report_sent", "blocked_report_sent", "captured_route_blocked_report_sent"}:
-        return "reported" if "report_sent" in current_state else "blocked"
+    if current_state in {"blocked_report_sent", "captured_route_blocked_report_sent"}:
+        return "blocked"
+    if current_state == "completed_report_sent":
+        return "reported"
     if current_state == "routed_pending_completion":
         return "working"
     if current_state == "blocked_pending_security_guard":
         return "blocked"
     if current_state == "no_action_logged":
-        return "filed" if action.get("archived") or action.get("archivable_now") else "completed"
+        return "no_action_closed"
+    if decision in {"logged-no-action", "filed-previously-logged-to-handled"} and not action.get("routed_session_id"):
+        return "no_action_closed"
     if action.get("archived") or "filed" in decision:
         return "filed"
     if action.get("completion_message_id") or action.get("blocker_message_id"):
@@ -155,7 +159,7 @@ def task_flow_packet_from_action(action: dict) -> dict:
     source_ref = str(action.get("source_message_id") or "")
     report_target = action.get("report_target") if isinstance(action.get("report_target"), dict) else {}
     routed_session_id = action.get("routed_session_id") or ""
-    dedupe_key = action.get("dedupe_key") or ""
+    dedupe_key = action.get("dedupe_key") or shared_task_flow.dedupe_key(source_ref, "email:avignon")
     reported_state = action.get("monitor_state") or action.get("current_state") or ""
     reported_message_id = action.get("completion_message_id") or action.get("blocker_message_id")
     if not reported_message_id and reported_state in {"blocked_report_sent", "completed_report_sent", "captured_route_blocked_report_sent"}:
@@ -182,7 +186,12 @@ def task_flow_packet_from_action(action: dict) -> dict:
         approval_gates=action.get("classification") or "",
         verification_readback=verification_readback,
         papers_projection="",
-        next_update=action.get("completion_target") or report_target.get("to") or action.get("decision") or "",
+        next_update=action.get("reliability_next_step") or action.get("completion_target") or report_target.get("to") or action.get("decision") or "",
+        requested_deliverable=action.get("subject") or "Classify the source message and record its outcome",
+        human_owner_or_recipient=report_target.get("to") or action.get("from") or SONAT_EMAIL,
+        output_channel="no-action audit" if task_flow_status_from_action(action) == "no_action_closed" else "email",
+        proof_required="source-linked no-action decision" if task_flow_status_from_action(action) == "no_action_closed" else "owner email Message-ID and completed work evidence, or exact blocker",
+        result_email_required="false" if task_flow_status_from_action(action) == "no_action_closed" else "true",
     )
 
 
@@ -192,6 +201,20 @@ def record_task_flow_event(action: dict, event: str = "avignon_action") -> None:
     packet = task_flow_packet_from_action(action)
     if not packet:
         return
+    if is_direct_owner_action(action) and packet.get("status") in {"completed", "reported", "filed"}:
+        if action.get("latest_owner_reply") or not direct_owner_closeout_report(load_avignon_sent_logs(), action).get("message_id"):
+            packet.update(status="blocked", verification_readback="Owner report requires current source-linked sent-log proof.",
+                next_update="Task Manager and Avignon must reconcile the owner reply and sent log before closeout.")
+    if is_direct_owner_action(action):
+        try:
+            canonical = canonical_direct_owner_packet(action)
+        except Exception:
+            action["task_flow_record_error"] = "canonical-route-readback-required"
+            return
+        if canonical:
+            # A monitor is not the owner of reassignment or parent/child links.
+            # Keep the canonical packet intact; append the observation as event details.
+            packet = canonical
     action["task_packet"] = packet
     try:
         shared_task_flow.append_event(AUTO_LOG.parent / "task-flow-events.jsonl", packet, event, action=action)
@@ -200,6 +223,12 @@ def record_task_flow_event(action: dict, event: str = "avignon_action") -> None:
 
 
 def task_flow_allows_archive(action: dict) -> bool:
+    if is_direct_owner_action(action) and action.get("current_state") != "no_action_logged":
+        sent_proof = direct_owner_closeout_report(load_avignon_sent_logs(), action)
+        if action.get("latest_owner_reply") or not sent_proof.get("message_id") or sent_proof.get("state") != "completed_report_sent":
+            action["task_flow_archive_blocked"] = True
+            action["task_flow_missing_fields"] = ["current_owner_sent_log_proof"]
+            return False
     if not shared_task_flow:
         return True
     candidate = {**action, "archived": True}
@@ -296,58 +325,57 @@ def html_to_text(value: str) -> str:
 
 
 def load_automation_ids() -> set[str]:
-    ids: set[str] = set()
-    if not AUTO_LOG.exists():
-        return ids
-    for line in AUTO_LOG.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        source_id = row.get("source_message_id")
-        if source_id:
-            ids.add(normalize_message_id(str(source_id)))
-        for action in row.get("message_actions", []) or []:
-            source_id = action.get("source_message_id")
-            if source_id:
-                ids.add(normalize_message_id(str(source_id)))
-    return ids
+    return set(load_automation_actions())
 
 
-def load_seen_ids_db_first() -> set[str]:
-    ids: set[str] = set()
+def load_seen_ids_db_first(automation_actions: dict | None = None) -> set[str]:
+    ids = set(automation_actions) if automation_actions is not None else load_automation_ids()
     if mailbox_imap_helpers is not None:
         ids.update(mailbox_imap_helpers.collect_seen_source_ids_from_db("avignon", 20000))
-    ids.update(load_automation_ids())
     return ids
 
 
 def load_automation_actions() -> dict[str, list[dict]]:
+    """Stream the journal and keep only the latest action per message."""
     actions: dict[str, list[dict]] = {}
     if not AUTO_LOG.exists():
         return actions
-    for line in AUTO_LOG.read_text(encoding="utf-8", errors="replace").splitlines():
-        if not line.strip():
-            continue
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        candidates: list[dict] = []
-        if row.get("source_message_id"):
-            candidates.append(row)
-        for action in row.get("message_actions", []) or []:
-            if isinstance(action, dict) and action.get("source_message_id"):
-                enriched = dict(action)
-                enriched.setdefault("logged_at", row.get("logged_at"))
-                candidates.append(enriched)
-        for action in candidates:
-            source_id = normalize_message_id(str(action.get("source_message_id") or ""))
-            if source_id:
-                actions.setdefault(source_id, []).append(action)
+    with AUTO_LOG.open(encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            try:
+                row = json.loads(line)
+            except (json.JSONDecodeError, ValueError):
+                continue
+            if not isinstance(row, dict):
+                continue
+            candidates = [row] if row.get("source_message_id") else []
+            nested = row.get("message_actions")
+            if isinstance(nested, list):
+                for action in nested:
+                    if isinstance(action, dict) and action.get("source_message_id"):
+                        enriched = dict(action)
+                        enriched.setdefault("logged_at", row.get("logged_at"))
+                        candidates.append(enriched)
+            for action in candidates:
+                source_id = normalize_message_id(str(action.get("source_message_id") or ""))
+                if source_id:
+                    actions[source_id] = [action]
     return actions
+
+
+
+def automation_action_changed(previous: dict, current: dict) -> bool:
+    """Compare business state, not timestamps or derived trace packets.
+
+    Call this AFTER monitoring/closeout checks; it only suppresses duplicate writes.
+    Failed trace writes remain eligible for retry on the next cycle.
+    """
+    if not previous or previous.get("task_flow_record_error"):
+        return True
+    ignored = {"logged_at", "checked_at", "machine", "task_packet", "task_flow_record_error"}
+    def state(row):
+        return {key: value for key, value in row.items() if key not in ignored}
+    return state(previous) != state(current)
 
 
 def latest_action_for_source(records: dict[str, list[dict]], source_id: str) -> dict | None:
@@ -857,7 +885,7 @@ def create_visible_direct_owner_route(message: dict, owner: str) -> dict:
         route["session_id"] = str(existing.get("id") or "")
         route["session_title"] = str(existing.get("title") or existing.get("display_name") or route["session_title"])
         route["reused_existing"] = True
-        return route
+        return deliver_direct_owner_route(message, owner, route)
     try:
         created = post_json(
             "/api/session/create",
@@ -874,12 +902,16 @@ def create_visible_direct_owner_route(message: dict, owner: str) -> dict:
                 route["session_id"] = str(existing.get("id") or "")
                 route["session_title"] = str(existing.get("title") or existing.get("display_name") or route["session_title"])
                 route["reused_existing"] = True
-                return route
+                return deliver_direct_owner_route(message, owner, route)
         raise
     if not route["session_id"] or not route["session_title"]:
         raise RuntimeError("Workspaceboard did not return a visible session id/title.")
-    if route["reused_existing"]:
-        return route
+    return deliver_direct_owner_route(message, owner, route)
+
+
+def deliver_direct_owner_route(message: dict, owner: str, route: dict) -> dict:
+    # Reusing a live worker must deliver the new source instruction as well.
+    # Merely returning its id silently drops replies to earlier reports.
     wait_for_session_prompt(route["session_id"])
     prompt = build_direct_owner_prompt(message, owner, route)
     delivered = post_json(
@@ -1026,13 +1058,23 @@ def handle_direct_owner_message(message: dict, owner: str) -> dict:
             "current_state": "blocked_pending_security_guard",
             "archivable_now": False,
         }
-    if reply_to_prior_direct_owner_email(load_avignon_sent_logs(), message, owner):
-        return {
-            **base,
-            "classification": "direct-owner-reply-to-prior-report",
-            "decision": "direct-owner-prior-report-reply-filed-no-resend",
-            "current_state": "completed_report_sent",
-            "archivable_now": True,
+    sent_log = load_avignon_sent_logs()
+    if reply_to_prior_review_packet(sent_log, message, owner):
+        message = {
+            **message,
+            "body": (
+                str(message.get("body") or "").rstrip()
+                + "\n\nMailbox monitor note: this is a reply to a prior Avignon review/approval packet. Treat owner edits, approvals, corrections, CC instructions, or send instructions as actionable follow-through. Reopen or reroute the visible worker, reread the latest live packet/thread, complete approved sends, and report completion proof. Do not file this as a no-action status reply."
+            ).strip(),
+        }
+    elif reply_to_prior_direct_owner_email(sent_log, message, owner):
+        message = {
+            **message,
+            "body": str(message.get("body") or "").rstrip()
+            + "\n\nMailbox monitor note: this is a new owner reply to an earlier report. "
+            "Read and execute the latest instruction, reusing its existing task/thread where appropriate. "
+            "An earlier report is not completion proof for this new source message. "
+            "Return verified work results or the exact remaining issue to the owner.",
         }
     try:
         route = create_visible_direct_owner_route(message, owner)
@@ -1133,11 +1175,47 @@ def handle_direct_owner_message(message: dict, owner: str) -> dict:
 def board_session_status(session_id: str) -> dict | None:
     if not session_id:
         return None
-    payload = get_json("/api/status")
-    for session in payload.get("managed_sessions", []) or []:
-        if isinstance(session, dict) and session.get("id") == session_id:
-            return session
-    return None
+    query = urllib.parse.urlencode({"session_id": session_id, "lines": 30})
+    payload = get_json(f"/api/session-history?{query}")
+    session = payload.get("session")
+    if not isinstance(session, dict) or session.get("id") != session_id:
+        return None
+    # Runtime status and durable work state are distinct. A stale durable
+    # closed/blocked row must not override a currently running worker.
+    return {**session,
+            "approval_pending": session_has_pending_approval(session, {"summary": payload.get("live_history") or ""}),
+            "work_state": payload.get("current_work_state") or session.get("work_state") or {}}
+
+
+def session_has_pending_approval(session: dict, summary: dict | None = None) -> bool:
+    if session.get("approval_pending") or session.get("pending_approval"):
+        return True
+    text = " ".join(str(value or "") for value in (
+        session.get("status_label"), session.get("status"),
+        (summary or {}).get("summary"),
+    )).casefold()
+    return any(signal in text for signal in (
+        "press enter to confirm", "don't ask again for commands",
+        "would you like to run the following command", "approval pending",
+        "pending approval", "awaiting approval", "requires approval",
+    ))
+
+
+def session_business_completion_proof(session: dict, summary: dict | None = None) -> str:
+    work = session.get("work_state") if isinstance(session.get("work_state"), dict) else {}
+    proof = str(work.get("proof_marker") or "").strip()
+    state = str(work.get("work_state") or work.get("state") or "")
+    source = str((summary or {}).get("summary_source") or "").casefold()
+    if state != "closed_with_proof" or not proof or "fallback" in source:
+        return ""
+    if session_has_pending_approval(session, summary):
+        return ""
+    # Notification evidence alone proves delivery, not the requested business work.
+    if re.search(r"closeout.notification|notification.only|no.business.proof|not.deployed", proof, re.I):
+        return ""
+    if re.fullmatch(r"(?:sent\s+)?Message-ID\s*:?\s*<[^>]+>", proof, re.I):
+        return ""
+    return proof
 
 
 def find_open_direct_owner_session(expected_title: str) -> dict | None:
@@ -1216,6 +1294,24 @@ def session_blocker_text(session: dict, session_summary: dict | None = None) -> 
 def session_owner_question_text(session: dict) -> str:
     work_state = session.get("work_state") if isinstance(session.get("work_state"), dict) else {}
     return str(session.get("owner_question") or work_state.get("owner_question") or "").strip()
+
+
+def is_internal_route_blocker_text(*parts: str) -> bool:
+    cleaned = "\n".join(str(part or "") for part in parts).casefold()
+    if not cleaned:
+        return False
+    signals = (
+        "closed/finished before completion proof",
+        "visible worker is not live",
+        "restart or reuse a visible worker",
+        "task manager: restart",
+        "workspaceboard created worker",
+        "worker session path",
+        "session path",
+        "prompt landed",
+        "hard-start proof failed",
+    )
+    return any(signal in cleaned for signal in signals)
 
 
 def clarification_request_text(subject: str, summary_text: str) -> str:
@@ -1369,8 +1465,7 @@ def compose_direct_owner_closeout(action: dict, session: dict, blocked: bool, se
         else:
             lines.extend(
                 [
-                    "I have closed the follow-through on my side.",
-                    "No external reply, credential/auth work, or unapproved CRM/Portal/OPS change was made by the mailbox monitor.",
+                    summary_text or session_business_completion_proof(session, session_summary),
                 ]
             )
         lines.extend(["", "Best,"])
@@ -1401,9 +1496,7 @@ def compose_direct_owner_closeout(action: dict, session: dict, blocked: bool, se
     else:
         lines.extend(
             [
-                f"I closed the mailbox follow-through against visible session {session_id} / {session_title}.",
-                "No extra external reply, credential/auth work, or unapproved CRM/Portal/OPS mutation was performed by the mailbox runtime.",
-                "No further owner decision is recorded in mailbox state.",
+                summary_text or session_business_completion_proof(session, session_summary),
             ]
         )
     return "\n".join(lines).rstrip() + "\n"
@@ -1418,25 +1511,114 @@ def compose_direct_owner_closeout_html(action: dict, session: dict, blocked: boo
     )
 
 
+def canonical_direct_owner_packet(action: dict) -> dict:
+    key = str(action.get("dedupe_key") or "").strip()
+    if not key:
+        raise ValueError("Canonical task key missing")
+    result = subprocess.run(["php", str(TASK_FLOW_SCRIPT_DIR / "email_worker_route_readback.php")],
+        input=json.dumps({"dedupe_key": key}), capture_output=True, text=True, timeout=10, check=True)
+    payload = json.loads(result.stdout)
+    if not payload.get("ok"):
+        raise ValueError("Canonical route readback unavailable")
+    return payload.get("packet") or {}
+
+
+def reliability_timestamp(value) -> float | None:
+    try:
+        if isinstance(value, (int, float)):
+            return float(value)
+        text = str(value or "").strip()
+        try:
+            stamp = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            stamp = parsedate_to_datetime(text)
+        if stamp.tzinfo is None:
+            return None  # Never guess the timezone of evidence.
+        return stamp.timestamp()
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def unanswered_request_age(action: dict, now: float | None = None) -> int | None:
+    # Route recreation is not a new owner request and must not reset its age.
+    received = reliability_timestamp(action.get("date") or action.get("received_at"))
+    if received is None:
+        return None
+    return max(0, int((time.time() if now is None else now) - received))
+
+
+def reliability_escalation(action: dict, reason: str, detail: str, **extra) -> dict:
+    owner = str(action.get("owner") or "sonat")
+    return {
+        "monitor_state": reason, "current_state": "routed_pending_completion",
+        "archivable_now": False, "status_blocker": detail,
+        "escalation_persona": "task-manager", "output_channel": "workspaceboard",
+        "recovery_key": f"{action.get('dedupe_key') or action.get('source_message_id', '')}:reliability",
+        "owner_update_required": True, "owner_update_persona": "avignon", "owner_update_target": owner,
+        "reliability_next_step": f"Task Manager: {detail} Avignon: update {owner} on the business request without requesting technical approval from the owner.",
+        **extra,
+    }
+
+
+def latest_owner_reply_for(message: dict, messages: list[dict]) -> dict:
+    source = normalize_message_id(str(message.get("message_id") or ""))
+    received = reliability_timestamp(message.get("date"))
+    owner = sender_email(str(message.get("from") or ""))
+    if not source or received is None or owner not in {"sonat@kovaldistillery.com", "robert@kovaldistillery.com"}:
+        return {}
+    candidates = []
+    for reply in messages:
+        if sender_email(str(reply.get("from") or "")) != owner:
+            continue
+        refs = str(reply.get("references") or "") + " " + str(reply.get("in_reply_to") or "")
+        ids = {normalize_message_id(value) for value in re.findall(r"<[^>]+>", refs)}
+        stamp = reliability_timestamp(reply.get("date"))
+        if source in ids and stamp is not None and stamp > received:
+            candidates.append((stamp, str(reply.get("message_id") or ""), reply))
+    return max(candidates, key=lambda item: (item[0], item[1]))[2] if candidates else {}
+
+
 def monitor_direct_owner_action(action: dict, user: str | None = None, app_pw: str | None = None) -> dict:
     state = str(action.get("current_state") or "")
     reported_closeout = direct_owner_closeout_report(load_avignon_sent_logs(), action)
     reported_state = str(reported_closeout.get("state") or "")
     reported_message_id = str(reported_closeout.get("message_id") or "")
-    if state in DIRECT_OWNER_DONE_STATES:
+    latest_reply = action.get("latest_owner_reply") or {}
+    if latest_reply:
+        return reliability_escalation(action, "latest-owner-reply-pending",
+            "Reconcile the latest owner instruction before reusing an earlier report or blocker.",
+            latest_owner_message_id=latest_reply.get("message_id", ""))
+    if state == "no_action_logged":
         return {"monitor_state": state, "current_state": state, "archivable_now": True}
-    if reported_state or state in {"blocked_report_sent", "completed_report_sent"} or action.get("blocker_message_id") or action.get("completion_message_id"):
-        report_is_blocked = reported_state == "blocked_report_sent" or action.get("blocker_message_id")
+    if reported_state and reported_message_id:
+        report_is_blocked = reported_state == "blocked_report_sent"
+        if report_is_blocked:
+            return reliability_escalation(action, "blocker-reported-work-unresolved",
+                "The blocker was reported but the requested domain work is unfinished; retain the source, reconcile latest owner replies and route technical failures internally.",
+                blocker_message_id=reported_message_id, session_status="blocked")
         return {
             "monitor_state": "already-reported",
-            "current_state": reported_state or state or ("blocked_report_sent" if action.get("blocker_message_id") else "completed_report_sent"),
+            "current_state": reported_state,
             "session_status": "blocked" if report_is_blocked else "finished",
             "blocker_message_id": reported_message_id if report_is_blocked else "",
             "completion_message_id": reported_message_id if not report_is_blocked else "",
             "archivable_now": True,
         }
+    if state in DIRECT_OWNER_DONE_STATES or action.get("blocker_message_id") or action.get("completion_message_id"):
+        return reliability_escalation(action, "sent-proof-missing",
+            "Saved report state has no matching owner-recipient sent-log proof; reconcile the send before retrying.")
     if state not in DIRECT_OWNER_PENDING_STATES:
         return {"monitor_state": "not-pending"}
+    try:
+        canonical = canonical_direct_owner_packet(action)
+    except Exception:
+        return reliability_escalation(action, "canonical-route-readback-required",
+            "Read the exact canonical Task Flow route before recovery; do not create a replacement from stale mailbox state.")
+    canonical_session = str(canonical.get("workspaceboard_session") or "")
+    if canonical_session and canonical_session != str(action.get("routed_session_id") or ""):
+        return reliability_escalation(action, "canonical-route-preserved",
+            "An existing canonical route supersedes this mailbox snapshot; reconcile that route and its child workers.",
+            routed_session_id=canonical_session, canonical_route_preserved=True)
     try:
         session = board_session_status(str(action.get("routed_session_id") or ""))
     except Exception as exc:
@@ -1447,49 +1629,50 @@ def monitor_direct_owner_action(action: dict, user: str | None = None, app_pw: s
             "status_blocker": redact_sensitive_text(str(exc))[:240],
         }
     if not session:
-        reroute_message = {
-            "message_id": str(action.get("source_message_id") or ""),
-            "subject": str(action.get("subject") or ""),
-            "from": str(action.get("from") or ""),
-            "date": str(action.get("date") or ""),
-            "body": "",
-        }
-        if user and app_pw and str(action.get("source_message_id") or ""):
-            fetched = fetch_message_by_message_id(user, app_pw, str(action.get("source_message_id") or ""))
-            if isinstance(fetched, dict):
-                reroute_message.update({
-                    "subject": str(fetched.get("subject") or reroute_message["subject"]),
-                    "from": str(fetched.get("from") or reroute_message["from"]),
-                    "date": str(fetched.get("date") or reroute_message["date"]),
-                    "body": str(fetched.get("body") or ""),
-                })
-        try:
-            repaired_route = create_visible_direct_owner_route(reroute_message, str(action.get("owner") or "sonat"))
-        except Exception as exc:
-            return {
-                "monitor_state": "route-missing-local-retry",
-                "current_state": state,
-                "session_status": "route-missing",
-                "archivable_now": False,
-                "status_blocker": redact_sensitive_text(str(exc))[:240],
-            }
-        return {
-            "monitor_state": "route-recreated",
-            "current_state": state,
-            "session_status": "working",
-            "archivable_now": False,
-            "routed_workspace": repaired_route.get("workspace") or "avignon",
-            "routed_session_id": repaired_route.get("session_id") or "",
-            "routed_session_title": repaired_route.get("session_title") or "",
-            "prompt_delivery": repaired_route.get("prompt_delivery") if isinstance(repaired_route.get("prompt_delivery"), dict) else {},
-            "routed_at": time.time(),
-        }
+        return reliability_escalation(action, "missing-worker-reassignment-required",
+            "Task Manager must re-read the canonical route and its child workers, then reuse or reassign it; never create a duplicate from mailbox state.",
+            reassignment_required=True)
     session_state = str(session.get("status") or "").lower()
+    if session_has_pending_approval(session):
+        return {
+            "monitor_state": "approval-pending", "current_state": state,
+            "session_status": session_state, "archivable_now": False,
+            "status_blocker": "Original worker is awaiting command approval; preserve its route and surface the specific approval through Workspaceboard.",
+        }
+    if session_state in {"stopped", "closed", "crashed", "dead", "cancelled"} or str(session.get("runtime_status") or "").lower() in {"stopped", "dead", "exited", "missing"}:
+        return reliability_escalation(action, "stopped-worker-reassignment-required",
+            "Task Manager must reconcile and reuse or reassign the existing route before any replacement is started.",
+            session_status=session_state, reassignment_required=True)
     if session_state not in {"finished", "blocked"}:
-        return {"monitor_state": "still-pending", "current_state": state, "session_status": session_state}
-    blocked = session_state == "blocked"
+        age = unanswered_request_age(action)
+        if age is not None and age >= 300:
+            return reliability_escalation(action, "unanswered-request-overdue",
+                "Request has exceeded the five-minute response SLA; check the existing worker and provide an owner update.",
+                session_status=session_state, unanswered_age_seconds=age)
+        return {"monitor_state": "still-pending", "current_state": state, "session_status": session_state, "archivable_now": False}
     session_summary = board_session_summary(str(action.get("routed_session_id") or ""))
+    if session_has_pending_approval(session, session_summary):
+        return {
+            "monitor_state": "approval-pending", "current_state": state,
+            "session_status": session_state, "archivable_now": False,
+            "status_blocker": "Original worker is awaiting command approval; retain its source and route.",
+        }
+    blocked = session_state == "blocked"
+    if not blocked and not session_business_completion_proof(session, session_summary):
+        return {
+            "monitor_state": "completion-proof-missing", "current_state": state,
+            "session_status": session_state, "archivable_now": False,
+            "status_blocker": "Worker ended without verified business completion; Task Manager must reconcile the original source and worker before closeout.",
+        }
     summary_text = str((session_summary or {}).get("summary") or "").strip()
+    if blocked and is_internal_route_blocker_text(
+        summary_text,
+        session_blocker_text(session, session_summary),
+        session_owner_question_text(session),
+    ):
+        return reliability_escalation(action, "internal-route-recovery-required",
+            "Task Manager must reconcile the existing route and technical blocker; preserve the canonical parent and child links.",
+            reassignment_required=True)
     if blocked and not summary_text and user and app_pw:
         fetched = fetch_message_by_message_id(user, app_pw, str(action.get("source_message_id") or ""))
         fetched_body = str((fetched or {}).get("body") or "").strip()
@@ -1517,12 +1700,21 @@ def monitor_direct_owner_action(action: dict, user: str | None = None, app_pw: s
         references=str(action.get("source_message_id") or ""),
         html_body=compose_direct_owner_closeout_html(action, session, blocked, session_summary),
     )
+    sent_readback = direct_owner_closeout_report(load_avignon_sent_logs(), action) if message_id else {}
+    if not message_id or sent_readback.get("message_id") != message_id or sent_readback.get("state") != closeout_state:
+        return {
+            "monitor_state": "closeout-send-unverified",
+            "current_state": state,
+            "session_status": session_state,
+            "archivable_now": False,
+            "status_blocker": "Owner confirmation lacks matching sent-log readback; retain source and reconcile before retrying the duplicate-checked sender.",
+        }
     return {
         "monitor_state": closeout_state,
         "current_state": closeout_state,
         "session_status": session_state,
-        "completion_message_id": message_id,
-        "archivable_now": True,
+        "blocker_message_id" if blocked else "completion_message_id": message_id,
+        "archivable_now": not blocked,
     }
 
 
@@ -1550,7 +1742,7 @@ def load_avignon_sent_logs() -> dict[str, dict]:
     return sent_log
 
 
-def reply_to_prior_direct_owner_email(sent_log: dict[str, dict], message: dict, owner: str) -> bool:
+def referenced_sent_direct_owner_rows(sent_log: dict[str, dict], message: dict, owner: str) -> list[dict]:
     refs_raw = " ".join(
         [
             str(message.get("in_reply_to") or ""),
@@ -1563,16 +1755,107 @@ def reply_to_prior_direct_owner_email(sent_log: dict[str, dict], message: dict, 
         if normalize_message_id(match)
     }
     if not referenced_ids:
-        return False
+        return []
     owner_prefix = f"avignon-direct-owner-{owner}-"
+    rows: list[dict] = []
     for row in sent_log.values():
         if normalize_message_id(str(row.get("message_id") or "")) not in referenced_ids:
             continue
         task_id = str(row.get("task_id") or "")
         sender_path = str(row.get("sender_path") or "")
         if task_id.startswith(owner_prefix) and "avignon:" in sender_path:
-            return True
-    return False
+            rows.append(row)
+    return rows
+
+
+def reply_to_prior_review_packet(sent_log: dict[str, dict], message: dict, owner: str) -> bool:
+    rows = referenced_sent_direct_owner_rows(sent_log, message, owner)
+    if not rows:
+        return False
+    message_text = "\n".join(
+        [
+            str(message.get("subject") or ""),
+            str(message.get("body") or ""),
+            str(message.get("snippet") or ""),
+        ]
+    ).casefold()
+    prior_text = "\n".join(
+        "\n".join(
+            [
+                str(row.get("task_id") or ""),
+                str(row.get("subject") or ""),
+                str(row.get("body") or ""),
+                str(row.get("snippet") or ""),
+            ]
+        )
+        for row in rows
+    ).casefold()
+    packet_signals = (
+        "draft",
+        "draft-ready",
+        "approval",
+        "review",
+        "packet",
+        "revisions",
+        "corrections",
+        "google.com/document",
+        "docs.google.com",
+    )
+    action_signals = (
+        "approve",
+        "approved",
+        "approval",
+        "send",
+        "sent",
+        "go ahead",
+        "looks good",
+        "revised",
+        "revision",
+        "revisions",
+        "correction",
+        "corrections",
+        "edits",
+        "changed",
+        "cc",
+        "copy",
+        "signature",
+    )
+    has_packet_context = any(signal in prior_text for signal in packet_signals) or any(
+        signal in message_text for signal in packet_signals
+    )
+    has_action = any(signal in message_text for signal in action_signals)
+    return has_packet_context and has_action
+
+
+def reply_to_prior_direct_owner_email(sent_log: dict[str, dict], message: dict, owner: str) -> bool:
+    return bool(referenced_sent_direct_owner_rows(sent_log, message, owner))
+
+
+def build_direct_owner_reroute_message(
+    action: dict,
+    user: str | None = None,
+    app_pw: str | None = None,
+    internal_note: str = "",
+) -> dict:
+    reroute_message = {
+        "message_id": str(action.get("source_message_id") or ""),
+        "subject": str(action.get("subject") or ""),
+        "from": str(action.get("from") or ""),
+        "date": str(action.get("date") or ""),
+        "body": "",
+    }
+    if user and app_pw and str(action.get("source_message_id") or ""):
+        fetched = fetch_message_by_message_id(user, app_pw, str(action.get("source_message_id") or ""))
+        if isinstance(fetched, dict):
+            reroute_message.update({
+                "subject": str(fetched.get("subject") or reroute_message["subject"]),
+                "from": str(fetched.get("from") or reroute_message["from"]),
+                "date": str(fetched.get("date") or reroute_message["date"]),
+                "body": str(fetched.get("body") or ""),
+            })
+    if internal_note:
+        reroute_message["body"] = (str(reroute_message.get("body") or "").rstrip() + "\n\n" + internal_note).strip()
+    return reroute_message
 
 
 def direct_owner_closeout_state(sent_log: dict[str, dict], action: dict) -> str:
@@ -1596,7 +1879,22 @@ def direct_owner_closeout_report(sent_log: dict[str, dict], action: dict) -> dic
         "draft-ready",
     )
     prefix = f"{dedupe_key}-"
+    target = direct_owner_report_target(str(action.get("owner") or "sonat"))
+    expected = str(target.get("to") or SONAT_EMAIL).strip().lower()
+    verified_rows = []
     for row in sent_log.values():
+        recipients = row.get("to") or []
+        if isinstance(recipients, str):
+            recipients = re.findall(r"[\w.+-]+@[\w.-]+", recipients)
+        if expected not in {str(value).strip().lower() for value in recipients}:
+            continue
+        if sender_email(str(row.get("from") or "")) not in {"avignon.rose@kovaldistillery.com", "avignon@kovaldistillery.com"}:
+            continue
+        if not str(row.get("message_id") or "").strip() or row.get("dry_run") or row.get("status") in {"failed", "draft", "pending"}:
+            continue
+        verified_rows.append(row)
+    verified_rows.sort(key=lambda row: reliability_timestamp(row.get("logged_at") or row.get("sent_at") or row.get("date")) or 0, reverse=True)
+    for row in verified_rows:
         task_id = str(row.get("task_id") or "")
         if not task_id.startswith(prefix):
             continue
@@ -1607,7 +1905,7 @@ def direct_owner_closeout_report(sent_log: dict[str, dict], action: dict) -> dic
         if suffix in completed_suffixes:
             return {"state": "completed_report_sent", "message_id": message_id}
     if source_ref:
-        for row in sent_log.values():
+        for row in verified_rows:
             refs = " ".join([
                 str(row.get("in_reply_to") or ""),
                 str(row.get("references") or ""),
@@ -1949,8 +2247,8 @@ def route_message(message: dict, sent_log: dict, assistant_email: str) -> tuple[
 def main() -> int:
     user, app_pw = load_credentials(CREDS)
     sent_log = load_sent_log(SENT_LOG)
-    seen = load_seen_ids_db_first()
     automation_actions = load_automation_actions()
+    seen = load_seen_ids_db_first(automation_actions)
     messages = fetch_inbox(user, app_pw, seen)
     actions: list[dict] = []
     decision_items: list[str] = []
@@ -1960,9 +2258,12 @@ def main() -> int:
         source_id = normalize_message_id(message.get("message_id", ""))
         if source_id in seen:
             previous = latest_action_for_source(automation_actions, source_id) or {}
+            logged_previous = dict(previous)
             inferred_owner = direct_owner_kind(message, str(previous.get("classification") or ""))
             previous_direct_owner = is_direct_owner_action(previous) or bool(inferred_owner)
             if is_direct_owner_action(previous):
+                previous = {**previous, "date": previous.get("date") or message.get("date", ""),
+                    "latest_owner_reply": latest_owner_reply_for(message, messages)}
                 monitor_result = monitor_direct_owner_action(previous, user, app_pw)
                 if monitor_result.get("archivable_now"):
                     archive_candidate = {
@@ -2036,8 +2337,9 @@ def main() -> int:
                 },
                 **monitor_result,
             }
-            record_task_flow_event(action, "avignon_previous_message_reconciled")
-            actions.append(action)
+            if automation_action_changed(logged_previous, action):
+                record_task_flow_event(action, "avignon_previous_message_reconciled")
+                actions.append(action)
             continue
 
         classification, decision, new_items = route_message(message, sent_log, user)
@@ -2088,7 +2390,8 @@ def main() -> int:
         "logged_by": "Codex RobertMBP-2.local",
         "logged_at": datetime.now(timezone.utc).isoformat(),
     }
-    append_log(row)
+    if actions or decision_items:
+        append_log(row)
     final_count = fetch_inbox_count(user, app_pw)
     print(
         json.dumps(

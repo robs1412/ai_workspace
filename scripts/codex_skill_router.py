@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Metadata-first Codex skill index and router.
 
 The index stores only skill metadata. Skill bodies are read only by the

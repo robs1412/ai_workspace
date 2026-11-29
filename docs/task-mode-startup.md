@@ -45,6 +45,16 @@ Record: update Task Flow/project note with proof and final verification.
 
 ## Lazy Loading Rules
 
+### Workspaceboard Local Endpoint Recovery
+
+- Start with `http://127.0.0.1:17878/api/status`. A refused connection on that port alone does not prove the board is down.
+- On the Mac mini, inspect only the service PID with `launchctl print system/com.koval.workspaceboard | awk '$1 == "pid" {print $3}'`, then inspect its listener with `lsof -nP -a -p <PID> -iTCP -sTCP:LISTEN`. Do not dump service environment values or full process arguments.
+- Verify `/api/status` on the observed local port and require HTTP 200 plus JSON `ok: true`. The installed service was found listening on `1787` on 2026-10-06; verify it live rather than treating that as the permanent standard.
+- Continue authorized work through the verified endpoint. Set `WORKSPACEBOARD_API_BASE` for helpers that support it and pass the verified base explicitly to other callers. Do not attempt SSH back into this same machine as a substitute for local endpoint discovery.
+- Keep a port-installation mismatch as a separate maintenance issue. Do not leave a business request blocked solely by the stale default when the verified local service is usable. Service reinstall/restart still requires the existing approval and administrator-access rules.
+
+### Lane References
+
 - If a task names Frank, Avignon, National Outreach, Naomi, Asher, Venetia, OPS, Portal, Forge, BID, or Workspaceboard, load that workspace's local instructions after the compact root file.
 - If a task touches auth, credentials, OAuth, 2FA, `.205`, Papers/MI writes, macOS permissions, SSH config, system LaunchAgents, production data, destructive data, or external sends, pause and route through the relevant safety/approval path before acting.
 - If a task is pure docs or repo-local startup policy, do not read mailbox runtime logs, old handoffs, or project histories unless the diff cannot be made safely without them.

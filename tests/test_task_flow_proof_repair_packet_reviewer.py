@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Regression coverage for Task Flow proof-repair packet review decisions."""
 
 from __future__ import annotations

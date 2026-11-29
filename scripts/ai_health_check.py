@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Non-secret Workspaceboard health check for AI Health Manager."""
 
 from __future__ import annotations
@@ -584,6 +584,7 @@ def classify_sessions(status: dict, stale_minutes: int, standing_minutes: int) -
     closed_history: list[dict] = []
     active_waiting: list[dict] = []
     active_working: list[dict] = []
+    durable_only: list[dict] = []
 
     for session in sessions:
         role = standing_role(session)
@@ -593,6 +594,13 @@ def classify_sessions(status: dict, stale_minutes: int, standing_minutes: int) -
         summary = public_session(session)
         if age is not None:
             summary["inactive_minutes"] = round(age, 1)
+
+        # DB-recorded rows are durable work-state projections, not supervised
+        # runtime sessions. Keep them available for diagnostics without
+        # inflating live session-sprawl or owner-blocker counts.
+        if runtime == "db-recorded":
+            durable_only.append(summary)
+            continue
 
         if role:
             standing.setdefault(role, []).append(summary)
@@ -659,6 +667,7 @@ def classify_sessions(status: dict, stale_minutes: int, standing_minutes: int) -
         "stale_waiting_sessions": stale_waiting,
         "review_ready_sessions": review_ready,
         "closed_history_sessions": closed_history,
+        "durable_only_sessions": durable_only,
         "active_waiting_sessions": active_waiting,
         "active_working_sessions": active_working,
     }
@@ -903,15 +912,33 @@ def load_json(path: Path) -> dict:
 
 
 def read_jsonl_tail(path: Path, max_lines: int = 5000) -> list[dict]:
+    if max_lines <= 0:
+        return []
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()[-max_lines:]
+        # Runtime mailbox logs can grow into multi-gigabyte files. Reading the
+        # whole file before slicing its tail can consume the entire AI Health
+        # watchdog window, so bound I/O by scanning backward in fixed blocks.
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            position = handle.tell()
+            chunks: list[bytes] = []
+            newline_count = 0
+            block_size = 64 * 1024
+            while position > 0 and newline_count <= max_lines:
+                read_size = min(block_size, position)
+                position -= read_size
+                handle.seek(position)
+                chunk = handle.read(read_size)
+                chunks.append(chunk)
+                newline_count += chunk.count(b"\n")
+        lines = b"".join(reversed(chunks)).splitlines()[-max_lines:]
     except (FileNotFoundError, OSError):
         return []
     rows: list[dict] = []
     for line in lines:
         try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
+            row = json.loads(line.decode("utf-8", errors="replace"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
             continue
         if isinstance(row, dict):
             rows.append(row)
@@ -928,9 +955,8 @@ def atomic_write_json(path: Path, payload: dict) -> None:
 
 
 def append_jsonl(path: Path, payload: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(payload, sort_keys=True) + "\n")
+    from health_log_rotation import append_health_jsonl
+    append_health_jsonl(path, payload)
 
 
 def run_workspaceboard_supervisor() -> dict:
@@ -1048,6 +1074,10 @@ def db_daily_input_sections(command: str, timeout: float) -> tuple[list[dict], d
         ]
         sections.append({
             "file": "koval_crm.ai_manager_inputs",
+            "input_id": item.get("id") or item.get("input_uuid"),
+            "created_at": item.get("created_at"),
+            "related_task_id": item.get("related_task_id"),
+            "related_taskflow_key": item.get("related_taskflow_key"),
             "heading": safe_text(heading, 140),
             "body": "\n".join(body_parts),
         })
@@ -1055,85 +1085,12 @@ def db_daily_input_sections(command: str, timeout: float) -> tuple[list[dict], d
 
 
 def audit_daily_inputs(args: argparse.Namespace, state: dict) -> dict:
-    now_epoch = int(time.time())
-    input_state = state.setdefault("daily_input_audit", {})
-    prior_epoch = int(input_state.get("last_full_audit_epoch") or 0)
-    due = now_epoch - prior_epoch >= args.input_audit_interval_seconds
-    sections, source_readback = db_daily_input_sections(args.input_recorder_cmd, args.timeout)
-    input_log_dir = Path(args.input_log_dir)
-    if source_readback.get("status") != "checked":
-        files = daily_input_files(input_log_dir, utc_now())
-        for path in files:
-            sections.extend(parse_daily_input_sections(path))
-        source_readback = {
-            **source_readback,
-            "fallback_source": "daily-inputs markdown",
-            "input_log_dir": str(input_log_dir),
-        }
-
-    missing_tracking = [
-        {
-            "file": item["file"],
-            "heading": item["heading"],
-            "reason": "daily input section has no Task Flow/domain/no-action marker",
-        }
-        for item in sections
-        if not section_has_tracking(item["body"])
-    ]
-
-    audit = {
-        "status": "not-due",
-        "due": due,
-        "input_source": source_readback,
-        "interval_seconds": args.input_audit_interval_seconds,
-        "section_count": len(sections),
-        "missing_tracking_count": len(missing_tracking),
-        "missing_tracking": missing_tracking[:20],
-        "last_full_audit": input_state.get("last_full_audit", ""),
-    }
-
-    if due:
-        input_state["last_full_audit"] = iso_now()
-        input_state["last_full_audit_epoch"] = now_epoch
-        audit["status"] = "checked"
-    if due and missing_tracking and args.allow_input_audit_nudge:
-        task_manager_sessions = []
-        try:
-            status = fetch_json(args.status_url, args.timeout)
-            classification = classify_sessions(status, args.stale_minutes, DEFAULT_STANDING_ATTENTION_MINUTES)
-            task_manager_sessions = classification.get("standing_monitors", {}).get("Task Manager", [])
-        except HealthCheckError:
-            task_manager_sessions = []
-        if task_manager_sessions:
-            session_id = task_manager_sessions[0].get("id") or ""
-            headings = "; ".join(item["heading"] for item in missing_tracking[:5])
-            message = (
-                "AI Health Manager missed-input audit: DB-backed daily inputs need capture/follow-through. "
-                f"Missing Task Flow/domain/no-action marker: {headings}. "
-                "Do not start a broad worker burst; create or update the correct Task Flow/domain records, "
-                "queue anything over capacity, and return one concise readback."
-            )
-            payload = json.dumps({"session_id": session_id, "message": message, "wait_ms": 700}).encode("utf-8")
-            request = urllib.request.Request(
-                args.message_url,
-                data=payload,
-                headers={"Content-Type": "application/json", "Accept": "application/json"},
-                method="POST",
-            )
-            try:
-                with urllib.request.urlopen(request, timeout=args.timeout) as response:
-                    audit["nudge_status"] = "sent" if response.status == 200 else "failed"
-            except urllib.error.URLError as error:
-                audit["nudge_status"] = "failed"
-                audit["nudge_error"] = safe_text(error, 180)
-            audit["nudge_session_id"] = session_id
-        else:
-            audit["nudge_status"] = "no-task-manager"
-    elif missing_tracking:
-        audit["nudge_status"] = "disabled"
-    else:
-        audit["nudge_status"] = "not-needed"
-    return audit
+    # Both launch routes use one implementation and one durable dispatch ledger.
+    shared_dir = str(Path("/Users/werkstatt/workspaceboard/scripts/health"))
+    if shared_dir not in sys.path:
+        sys.path.insert(0, shared_dir)
+    from workspaceboard_input_audit import audit_daily_inputs as shared_audit
+    return shared_audit(args, state, sys.modules[__name__])
 
 
 def run_task_flow_report(command: str, timeout: float) -> dict:
@@ -2444,7 +2401,7 @@ def collect_nationaloutreach_owner_replies(state_dir: Path) -> list[dict]:
         active_messages = mailbox_imap_helpers.collect_active_inbox_from_db("nationaloutreach")
     if not active_messages:
         active = load_json(state_dir / "active-inbox.json")
-        raw_messages = active.get("messages") if isinstance(active.get("messages"), list) else []
+        raw_messages = active.get("messages")
         if isinstance(raw_messages, dict):
             active_messages = [value for value in raw_messages.values() if isinstance(value, dict)]
         elif isinstance(raw_messages, list):
@@ -2805,13 +2762,13 @@ def record_owner_reply_task_flow(args: argparse.Namespace, reply: dict, status: 
         "status": status,
         "due_or_trigger": due_at,
         "scheduled_action": f"Respond to owner reply: {safe_text(reply.get('subject'), 160)}",
-        "verification_readback": "owner_reply_pending_response: newest primary-owner reply has no later assistant sent proof yet; daily repeat reminder enabled.",
-        "next_update": f"Daily repeat reminder set for {due_at}; worker must send result, domain proof, or one exact blocker/question.",
+        "verification_readback": "owner_reply_pending_response: newest primary-owner reply has no later assistant sent proof yet; initial response due immediately, daily follow-up retained.",
+        "next_update": f"Initial response due {due_at}; worker must send result, domain proof, or one exact blocker/question.",
         "requested_deliverable": "Privately inspect owner reply, complete the requested work if safe, and send a clear owner-visible response.",
         "human_owner_or_recipient": f"{reply.get('owner_label')} <{reply.get('owner_email')}>",
         "output_channel": "email",
         "proof_required": "later sent Message-ID plus domain proof, or one exact owner question/blocker",
-        "due_or_next_update": f"Daily repeat reminder at {due_at}; first worker focus within 2 minutes when due; result or exact blocker within 5 minutes",
+        "due_or_next_update": f"Initial response due {due_at}; first worker focus within 2 minutes; result or exact blocker within 5 minutes",
         "escalation_path": "Direct responsible-worker nudge first; Task Manager escalation at 5 minutes; owner-visible exact blocker/question at 10 minutes if still no proof.",
         "papers_projection": "not_applicable",
         "recurrence_enabled": "true",
@@ -2856,7 +2813,10 @@ def owner_reply_daily_due(reply: dict) -> str:
         base = received.astimezone()
     else:
         base = datetime.now().astimezone()
-    due = base + timedelta(days=1)
+    # Avignon's first response must not wait for tomorrow's recovery reminder.
+    # Anchor it to receipt so repeated health checks cannot postpone the work.
+    avignon_lane = "avignon" in f"{reply.get('mailbox', '')} {reply.get('route', '')}".lower()
+    due = base if avignon_lane else base + timedelta(days=1)
     return due.strftime("%Y-%m-%d %H:%M:%S")
 
 
@@ -3520,7 +3480,7 @@ def server_health_check(args: argparse.Namespace) -> dict:
     try:
         proc = subprocess.run(
             [
-                "/usr/local/bin/python3.13",
+                "/usr/local/opt/python@3.15/bin/python3.15",
                 str(script),
                 "--print-json",
                 "--top-process-limit",
@@ -3570,7 +3530,7 @@ def hr_eligibility_weekly_report_check(args: argparse.Namespace) -> dict:
     if not script.exists():
         return {"status": "missing", "action": "blocked", "sent": False, "reason": f"{script} does not exist"}
     command = [
-        "/usr/local/bin/python3.13",
+        "/usr/local/opt/python@3.15/bin/python3.15",
         str(script),
         "--print-json",
     ]
@@ -3629,7 +3589,7 @@ def allianz_stop_ship_weekly_report_check(args: argparse.Namespace) -> dict:
     if not script.exists():
         return {"status": "missing", "action": "blocked", "sent": False, "reason": f"{script} does not exist"}
     command = [
-        "/usr/local/bin/python3.13",
+        "/usr/local/opt/python@3.15/bin/python3.15",
         str(script),
         "--print-json",
     ]
@@ -5273,6 +5233,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="maximum stale OPS bridge pickup records to sample in one health report",
     )
     parser.add_argument("--input-audit-interval-seconds", type=int, default=DEFAULT_INPUT_AUDIT_INTERVAL_SECONDS)
+    parser.add_argument("--input-audit-grace-seconds", type=int, default=300)
+    parser.add_argument("--input-audit-retry-seconds", type=int, default=900)
     parser.add_argument(
         "--task-flow-escalation-timeout-seconds",
         type=int,

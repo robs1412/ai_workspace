@@ -1,5 +1,5 @@
-#!/usr/local/bin/python3.13
-"""Persistent supervisor for the approved first dual backup, not a daily schedule."""
+#!/usr/local/opt/python@3.15/bin/python3.15
+"""Persistent, non-overlapping first and nightly dual backups; no retention."""
 import argparse
 import datetime
 import fcntl
@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import launch_backup
 import runner
+import nightly_schedule
 
 WORKSPACE = Path('/Users/werkstatt/ai_workspace')
 LEGACY = WORKSPACE/'tmp/recovery-backup-review'
@@ -81,12 +82,18 @@ def cleanup_interrupted(config):
                     shutil.rmtree(target)
 
 
-def publish(state, phase, owner):
+def publish(state, phase, owner, schedule=None):
     runner.atomic_json(LEGACY/'daemon-status.json',{
         'phase':phase,'pid':os.getpid(),'attempts':state.get('attempts',0),
         'next_attempt_at':state.get('next_attempt_at'),'last_result':state.get('last_result'),
         'checked_at':datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        'recurring_schedule_enabled':False})
+        'recurring_schedule_enabled':bool(schedule and schedule['enabled']),
+        'schedule_timezone':'America/Chicago',
+        'next_scheduled_at':nightly_schedule.next_at(schedule, time.time()) if schedule and schedule['enabled'] else None,
+        'active_nightly':state.get('active_nightly'),
+        'nightly':state.get('nightly', {}),
+        'verified_backup_completed':bool(state.get('complete')),
+        'retention_enabled':False})
     os.chown(LEGACY/'daemon-status.json',owner.st_uid,owner.st_gid)
 
 
@@ -102,6 +109,7 @@ def supervise(home):
         os.chown(LEGACY,owner.st_uid,owner.st_gid)
     state_path=home/'supervisor.json'
     state=read_json(state_path)
+    activation=read_json(home/'nightly-activation.json')
     with (home/'supervisor.lock').open('a') as lock:
         try:
             fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -109,22 +117,79 @@ def supervise(home):
             return
         try:
             while True:
+                schedule=None
+                try:
+                    schedule=nightly_schedule.load(nightly_schedule.SCHEDULE, owner.st_uid)
+                except (OSError, ValueError, TypeError):
+                    pass
+                # A completed receipt may precede a crash before its date claim
+                # was saved. Adopt only the exact durable attempt identity.
+                active=state.get('active_nightly')
+                if active:
+                    claim=state.get('nightly', {}).get(active, {})
+                    result=read_json(home/'activation-status.json')
+                    if (result.get('status')=='verified_both' and
+                            result.get('supervisor_attempt_id')==claim.get('attempt_id')):
+                        claim.update(complete=True,last_result=result)
+                        state['last_result']=result
+                        state.pop('active_nightly',None)
+                        runner.atomic_json(state_path,state)
                 legacy=read_json(LEGACY/'activation-status.json')
                 proof=read_json(home/'readiness.json')
                 phase=decision(state,legacy,busy(LEGACY/'activation.lock'),time.time(),
-                               proof.get('global_read_lock_allowed') is True)
-                if phase=='complete':
-                    state['complete']=True
-                    if not state.get('last_result'):state['last_result']=legacy
-                    runner.atomic_json(state_path,state)
-                publish(state,phase,owner)
+                               (not launch_backup.primary_export_required(config) or
+                                proof.get('global_read_lock_allowed') is True))
+                if phase in {'complete','needs_attention'}:
+                    if phase=='complete':
+                        state['complete']=True
+                        if not state.get('last_result'):state['last_result']=legacy
+                        runner.atomic_json(state_path,state)
+                    key=nightly_schedule.due(schedule,state,time.time(),activation.get('activated_at',float('inf'))) if schedule else None
+                    phase='nightly_due' if key else ('scheduled_wait' if schedule else 'schedule_invalid')
+                else:
+                    key=None
+                publish(state,phase,owner,schedule)
+                if phase=='nightly_due':
+                    with (home/'activation.lock').open('a') as activation_lock:
+                        try:
+                            fcntl.flock(activation_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            publish(state,'watching_existing_run',owner,schedule)
+                            time.sleep(30)
+                            continue
+                        if busy(Path(config['staging_root'])/'run.lock'):
+                            publish(state,'watching_existing_run',owner,schedule)
+                            time.sleep(30)
+                            continue
+                        claim=state.setdefault('nightly',{}).setdefault(key,{})
+                        attempt=claim.get('attempts',0)+1
+                        claim.update(attempts=attempt,attempt_id=f'{key}:{attempt}',
+                                     next_attempt_at=time.time()+RETRY_SECONDS,complete=False)
+                        state['active_nightly']=key
+                        runner.atomic_json(state_path,state)
+                        publish(state,'nightly_running',owner,schedule)
+                        try:
+                            cleanup_interrupted(config)
+                            launch_backup.run(datetime.datetime.now().astimezone(),
+                                              held_activation_lock=activation_lock,
+                                              supervisor_attempt_id=claim['attempt_id'])
+                            result=read_json(home/'activation-status.json')
+                        except Exception:
+                            result={'status':'failed','message':'Nightly preflight failed; private details suppressed.'}
+                        claim.update(last_result=result,complete=result.get('status')=='verified_both',
+                                     next_attempt_at=time.time()+RETRY_SECONDS)
+                        state['last_result']=result
+                        if result.get('status')=='verified_both':state['complete']=True
+                        state.pop('active_nightly',None)
+                        runner.atomic_json(state_path,state)
+                    continue
                 if phase!='run':
                     time.sleep(30)
                     continue
                 # Persist before beginning: even SIGKILL/reboot counts toward bounded retries.
                 state.update(attempts=state.get('attempts',0)+1,next_attempt_at=time.time()+RETRY_SECONDS)
                 runner.atomic_json(state_path,state)
-                publish(state,'running',owner)
+                publish(state,'running',owner,schedule)
                 try:
                     cleanup_interrupted(config)
                     launch_backup.run(datetime.datetime.now().astimezone())

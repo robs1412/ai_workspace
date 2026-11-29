@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Build a read-only Integrated Super Sales Agent action plan from top-200 CSV."""
 
 from __future__ import annotations

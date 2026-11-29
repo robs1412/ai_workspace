@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Deep-dive March/April 2026 anomalies in the Re-Distill email export."""
 
 from __future__ import annotations

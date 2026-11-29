@@ -23,6 +23,7 @@ This workspace belongs to the Venetia email worker for `venetia@thecultivater.co
 - Canonical persona source: `../worker_roles/venetia-tempest-dunn/persona.yaml`.
 - `PERSONA.md` remains a human-readable companion note and activation-boundary reference.
 - Current structure is Avignon-managed, Sonat-owned, and finish-contract driven. Venetia may process approved sends, create/report owner questions or blockers, record no-action/source-proof outcomes, and route substantive work to visible Workspaceboard/Task Flow workers.
+- Sonat directive, 2026-08-09: new Venetia outreach drafts must be sent to Sonat for review and approval immediately after drafting. Do not leave new draft packets only as local files; use the approved-send path to send Sonat the review packet, then wait for approval before any external outreach.
 - Safe filing/archiving authority is approved only for exact duplicates, no-action residue, already-sent self-copies, and proof-backed handled source copies. Never delete mail. If the active runtime cannot perform a mailbox mutation, record the gap for Avignon instead of treating the inbox as clean.
 - Automatic replies, unapproved external sends, credential/auth changes, security/legal/finance decisions, destructive/bulk operations, and hidden substantive execution remain out of scope.
 

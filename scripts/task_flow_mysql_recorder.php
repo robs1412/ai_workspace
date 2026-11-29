@@ -138,8 +138,10 @@ function task_flow_record(PDO $pdo, array $payload): void
         $packet['verification_readback'] = 'Sent proof recorded via Message-ID in sent-log.';
     }
     $missing = task_flow_packet_missing_fields($packet);
+    $missing = array_merge($missing, task_flow_portal_report_closeout_blockers($pdo, $packet));
     $requestedStatus = task_flow_string($packet, 'status') ?: 'captured';
-    if (in_array($requestedStatus, ['completed', 'handled', 'reported', 'filed', 'no_action_closed'], true) && $missing !== []) {
+    if ((in_array($requestedStatus, ['completed', 'handled', 'reported', 'filed', 'no_action_closed'], true)
+        || (!empty($packet['portal_report_workflow']) && in_array($requestedStatus, ['closed', 'closed_with_proof'], true))) && $missing !== []) {
         $packet['status'] = 'blocked';
         $packet['verification_readback'] = task_flow_string($packet, 'verification_readback') ?: ('task_flow_closeout_guard_missing:' . implode(',', $missing));
         $packet['next_update'] = task_flow_string($packet, 'next_update') ?: 'Complete required task-flow closeout fields before filing/reporting complete.';
@@ -391,6 +393,32 @@ function task_flow_should_preserve_existing_packet(PDO $pdo, string $dedupeKey, 
         return true;
     }
     return false;
+}
+
+function task_flow_portal_report_closeout_blockers(PDO $pdo, array $packet): array
+{
+    if (empty($packet['portal_report_workflow']) || !in_array($packet['status'] ?? '',
+        ['completed','handled','reported','filed','closed','closed_with_proof','no_action_closed'], true)) {
+        return [];
+    }
+    $ids = array_values(array_unique(array_filter(array_map('intval', (array) ($packet['portal_report_notification_ids'] ?? [])), static fn(int $id): bool => $id > 0)));
+    if ($ids === []) return ['portal_notification_ids_required'];
+    $stmt = $pdo->prepare("SELECT n.id, n.report_id, n.submitted_at, r.submitted,
+        (SELECT COUNT(*) FROM koval_crm.notifications_logs l WHERE l.category='reports'
+          AND l.event_name='reports.new_for_review' AND l.status='sent' AND l.user_id=1
+          AND l.html_content REGEXP CONCAT('>[[:space:]]*', n.report_id, '[[:space:]]*</td>')) reviewer_sent
+        FROM koval_reports.report_notifications n
+        LEFT JOIN koval_reports.report r ON r.reportid=n.report_id AND COALESCE(r.deleted,0)=0
+        WHERE n.id IN (" . implode(',', array_fill(0, count($ids), '?')) . ")");
+    $stmt->execute($ids);
+    $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    if (count($rows) !== count($ids)) return ['portal_notification_readback_missing'];
+    foreach ($rows as $row) {
+        if (empty($row['report_id']) || empty($row['submitted_at']) || (int)$row['submitted'] !== 1)
+            return ['portal_submission_proof_missing'];
+        if ((int)$row['reviewer_sent'] < 1) return ['portal_reviewer_delivery_missing'];
+    }
+    return [];
 }
 
 function task_flow_packet_missing_fields(array $row): array

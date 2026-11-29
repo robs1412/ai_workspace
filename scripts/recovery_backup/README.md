@@ -10,6 +10,44 @@ temporary exports were removed and are not completed backups.
 
 ## Persistent supervisor
 
+October 29 nightly approval supersedes the earlier first-run-only schedule:
+**23:00 America/Chicago**, retention **off**, at most one running backup. The
+koval.lan 02:00 replication is independent; the Mac backup continues past 02:00
+when needed. No direct old-Mac access or remote SQL exports are introduced.
+
+The original first-run supervisor may already be uploading. Upgrade it once with:
+
+```sh
+sudo /usr/local/bin/python3.13 /Users/werkstatt/ai_workspace/scripts/recovery_backup/install_daemon.py --upgrade-nightly
+```
+
+This queues a root-owned deferred updater. It preserves an active first run,
+waits for a terminal run receipt and both controller locks, then replaces only
+the idle supervisor. Runtime and durable state migrate to the root-controlled
+`/Library/Application Support/KOVALRecoveryBackup/service`; the existing retry
+state and receipts are preserved. The update does not kill an active upload.
+The new updater LaunchDaemon is `com.koval.recovery-backup-upgrade`.
+
+After this one upgrade, operators can edit
+`scripts/recovery_backup/nightly-schedule.json` without sudo. It is a regular
+0600 file owned by the configured status owner. Only enabled, hour, minute and
+the fixed schema/timezone/retention fields are accepted; it cannot set commands,
+destinations, credentials, environment variables or source paths. The current
+file is enabled at 23:00 Chicago time with retention disabled.
+
+Each local scheduled date is claimed durably before execution. Retries use the
+same date, with a maximum of three attempts and 30-minute backoff. Restart or
+schedule edits cannot rerun a completed date. After downtime only the most
+recent missed occurrence can catch up; old dates are not replayed. The repeated
+DST hour uses its first occurrence; a skipped wall time moves to the first valid
+later minute. No backup cutoff is imposed at 02:00.
+
+Read `tmp/recovery-backup-review/upgrade-status.json` for upgrade progress and
+`daemon-status.json` for the loaded schedule/last result. A prepared JSON file
+alone does not mean the old installed supervisor has acquired schedule support.
+
+Historical first-run installation behavior follows for context:
+
 The owner-requested system LaunchDaemon is prepared by `install_daemon.py`.
 Run the installer with sudo; it installs a root-owned runtime/configuration copy
 and `com.koval.recovery-backup` with RunAtLoad and KeepAlive. It does not restart
@@ -24,12 +62,24 @@ execution, limited to three, with 30-minute backoff; exhausted retries require
 attention. Only receipted controller-created staging is cleaned while its run
 lock is unheld. No source data or completed backup is deleted.
 
-Current primary database blocker: the native dump fails when requesting its
-global read lock. The server explicitly rejected `FLUSH TABLES WITH READ LOCK`
-with MySQL error 1227. The installed supervisor waits in
-`needs_database_backup_privilege` until an approved backup-capable database
-identity is configured and its lock check is revalidated. macOS root does not
-supply database privileges. Do not silently drop locking or change grants.
+October 29 current scope (OPS 385141, Dmytro control-lane instruction): the
+Mac backup contains Mac files, agent state and SQLite online snapshots only.
+Remote SQL exports belong to the existing koval.lan jobs; this configuration has
+zero SQL export jobs. The local destination is now
+`agent-codex@koval.lan:/home/agent-codex/backups/macmini-restic-v1`, using the
+existing approved Mac mini SSH identity. Do not access the old Mac `.200`
+directly: koval.lan copies the repository there nightly. AI Cloud is unchanged.
+Robert approved the launcher installation, needed documented space cleanup,
+first backup and subsequently the nightly schedule above; updates stay in
+OPS 385141 and chat, with no email.
+
+The prepared configuration remains disabled until SSH/repository verification,
+administrator execution and the 25 GiB initial free-space gate are satisfied.
+No existing repository or source data has been deleted. The files/SQLite-only
+scope requires no database write-lock flag. Administrator installation starts
+the supervisor immediately; it is not a separate recurring schedule. Report
+both snapshot IDs and sizes, restic checks and restore-probe evidence only after
+those checks succeed. No successful production backup is claimed yet.
 
 Public metadata is projected to `tmp/recovery-backup-review/daemon-status.json`;
 configuration and retry state live in the protected installed service directory.
@@ -40,8 +90,9 @@ after a cold boot, disk unlock is required before any installed daemon can run.
 
 ## First production launch
 
-`launch_backup.py --now --allow-database-write-locks` requires administrator
-execution and explicit approval for the write-lock window. It verifies the
+`launch_backup.py --now` requires administrator execution. If SQL exports are
+reintroduced, write-lock jobs additionally require explicit approval and
+`--allow-database-write-locks`. It verifies the
 saved-key and database-preflight receipts, then runs the first backup detached
 from SSH. `--at HH:MM` selects the next occurrence in the Mac's local timezone.
 The process survives SSH disconnect, but not reboot. No recurring job is installed.

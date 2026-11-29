@@ -138,7 +138,7 @@ while [ "$count" -le "$cycles" ]; do
     generator_status=127
   fi
   if [ "${NATIONALOUTREACH_ARCHIVE_ONLY_PREFLIGHT}" = "1" ]; then
-    /usr/local/bin/python3.13 "$mail_cycle_script" \
+    /usr/local/opt/python@3.15/bin/python3.15 "$mail_cycle_script" \
       --creds-file "${NATIONALOUTREACH_CREDS_FILE:-/Users/werkstatt/ai_workspace/.private/mailboxes/nationaloutreach/credential.txt}" \
       --workspace-root "${NATIONALOUTREACH_WORKSPACE_ROOT:-/Users/werkstatt/ai_workspace/nationaloutreach}" \
       --state-dir "$state_dir" \
@@ -146,7 +146,7 @@ while [ "$count" -le "$cycles" ]; do
       $archive_args \
       --archive-only || generator_status=$?
   fi
-  /usr/local/bin/python3.13 "$mail_cycle_script" \
+  /usr/local/opt/python@3.15/bin/python3.15 "$mail_cycle_script" \
     --creds-file "${NATIONALOUTREACH_CREDS_FILE:-/Users/werkstatt/ai_workspace/.private/mailboxes/nationaloutreach/credential.txt}" \
     --workspace-root "${NATIONALOUTREACH_WORKSPACE_ROOT:-/Users/werkstatt/ai_workspace/nationaloutreach}" \
     --state-dir "$state_dir" \

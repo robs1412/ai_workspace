@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Record review decisions for dirty Git repositories.
 
 This command is intentionally non-destructive. It records whether a dirty repo
@@ -119,7 +119,7 @@ def append_jsonl(path: Path, row: dict[str, Any]) -> None:
 def dirty_repos(scan_root: Path) -> list[dict[str, Any]]:
     plan = run_json_command(
         [
-            "/usr/local/bin/python3.13",
+            "/usr/local/opt/python@3.15/bin/python3.15",
             "scripts/git_hygiene_inventory.py",
             "--root",
             str(scan_root),

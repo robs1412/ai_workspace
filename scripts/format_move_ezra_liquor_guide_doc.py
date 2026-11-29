@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Move Ezra's liquor guide to Legal and replace body from HTML source."""
 
 from __future__ import annotations

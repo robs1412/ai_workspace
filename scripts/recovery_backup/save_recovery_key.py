@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """User-run local terminal ceremony. Never run this through an agent tool."""
 import argparse
 import datetime

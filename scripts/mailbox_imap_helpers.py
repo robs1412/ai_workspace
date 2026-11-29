@@ -1,10 +1,11 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 
 from __future__ import annotations
 
 import contextlib
 import json
 import imaplib
+import os
 import subprocess
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime, parseaddr
@@ -14,6 +15,7 @@ from typing import Optional
 
 
 EMAIL_TRACE_RECORDER = Path(__file__).resolve().parent / "email_trace_mysql_recorder.php"
+EMAIL_TRACE_QUERY_TIMEOUT_SECONDS = 3.0
 STATE_DIR_LANE_MAP = {
     ".nationaloutreach-launch": "nationaloutreach",
     ".avignon-launch": "avignon",
@@ -54,15 +56,30 @@ def safe_text(value: object, limit: int = 180) -> str:
 
 
 def read_jsonl_tail(path: Path, max_lines: int = 5000) -> list[dict]:
+    if max_lines <= 0:
+        return []
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()[-max_lines:]
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            position = handle.tell()
+            chunks: list[bytes] = []
+            newline_count = 0
+            block_size = 64 * 1024
+            while position > 0 and newline_count <= max_lines:
+                read_size = min(block_size, position)
+                position -= read_size
+                handle.seek(position)
+                chunk = handle.read(read_size)
+                chunks.append(chunk)
+                newline_count += chunk.count(b"\n")
+        lines = b"".join(reversed(chunks)).splitlines()[-max_lines:]
     except (FileNotFoundError, OSError):
         return []
     rows: list[dict] = []
     for line in lines:
         try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
+            row = json.loads(line.decode("utf-8", errors="replace"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
             continue
         if isinstance(row, dict):
             rows.append(row)
@@ -86,8 +103,9 @@ def email_trace_query(command: str, *args: str) -> list[dict]:
             capture_output=True,
             text=True,
             check=True,
+            timeout=EMAIL_TRACE_QUERY_TIMEOUT_SECONDS,
         )
-    except (OSError, subprocess.CalledProcessError):
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         return []
     try:
         payload = json.loads(result.stdout.strip() or "[]")

@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3.13
+#!/usr/local/opt/python@3.15/bin/python3.15
 """Build Sonat's read-only Illinois Account Needs Packet.
 
 The source ledger is the last verified Illinois top-200 export. The packet
@@ -27,6 +27,17 @@ OUT_CSV = Path(
     "integrated-super-sales-agent-illinois-account-needs-2026-07-22.csv"
 )
 AS_OF = date(2026, 7, 22)
+
+# Sonat confirmed that all five Beatrix locations prefer to order on
+# Wednesdays. Live /dist readback on 2026-07-27 confirmed that these exact
+# Portal accounts are enabled for Illinois self-distribution.
+BEATRIX_WEDNESDAY_ACCOUNT_IDS = {
+    "22348",   # Beatrix - N Clark
+    "52908",   # Beatrix - St. Clair
+    "89898",   # Beatrix - Fulton Market
+    "127462",  # Beatrix - Oak Brook
+    "300742",  # Beatrix - Wacker
+}
 
 CORPORATE_CHAIN_KEYWORDS = (
     "binny",
@@ -141,6 +152,11 @@ def initial_need(row: dict[str, str]) -> str:
 
 def next_action(row: dict[str, str], need: str) -> str:
     account = row["Account"]
+    if row["Account ID"] in BEATRIX_WEDNESDAY_ACCOUNT_IDS:
+        return (
+            f"Run the weekly Wednesday self-distribution order check-in for {account}; "
+            "confirm the order need, capture the next order/date, and update the buyer/contact route if missing."
+        )
     latest = iso_date(row["Latest 2026 Invoice"])
     days = (AS_OF - latest).days if latest else 999
     if need == "call today":
@@ -214,7 +230,11 @@ def main() -> None:
                     product for product in MAIN_PRODUCTS if product not in product_flags(row["2026 Products"])
                 )
                 or "none from verified history",
-                "Ordering Route": "live Salesreport/OPS lookup required",
+                "Ordering Route": (
+                    "DIST self-distribution; Wednesday order check-in"
+                    if row["Account ID"] in BEATRIX_WEDNESDAY_ACCOUNT_IDS
+                    else "live Salesreport/OPS lookup required"
+                ),
             }
         )
         rows.append(row)
@@ -286,8 +306,8 @@ def main() -> None:
     lines = [
         "# Integrated Super Sales Agent: Illinois Account Needs Packet",
         "",
-        "- Built: `2026-07-22`",
-        "- Direction: Sonat's answers to the Illinois build questionnaire",
+        "- Built: `2026-07-22`; updated: `2026-07-27`",
+        "- Direction: Sonat's answers to the Illinois build questionnaire plus the Beatrix Wednesday self-distribution cadence",
         f"- Verified account source: `{SOURCE}`",
         "- Source invoice window: `2026-01-01` through `2026-05-31`",
         "- Mode: planning/reporting only; read-only analysis",
@@ -331,7 +351,8 @@ def main() -> None:
             "5. Main product priorities are Bourbon, Cranberry Gin, Thresh & Winnow, Rye, and Dry Gin; Chrysanthemum Honey and Ginger follow. Gift packs wait until fall and other seasonal pushes wait until September.",
             "6. Binny's is handled through Brett Pantoni/SATLA or Sonat and Robert. Whole Foods buying is corporate; COT tasting staff should still report shelf condition, facings, POS, MIRs, and buyer signals.",
             "7. Corporate/program chains remain Sonat and Robert's lane. Robert is consulted on pass-through support questions.",
-            "8. The next build remains planning/reporting only. No external outreach or CRM/Portal/OPS writes are authorized by this packet.",
+            "8. All five live Beatrix self-distribution accounts get a Wednesday order check-in: N Clark `22348`, St. Clair `52908`, Fulton Market `89898`, Oak Brook `127462`, and Wacker `300742`. The check-in must confirm order need, record the next order/date, and repair any missing buyer/contact route.",
+            "9. The next build remains planning/reporting only. No external outreach or CRM/Portal/OPS writes are authorized by this packet.",
             "",
         ]
     )

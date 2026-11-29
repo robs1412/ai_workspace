@@ -155,6 +155,28 @@ class ScheduledActionLockTests(unittest.TestCase):
                 [],
             )
 
+    def test_internal_koval_instruction_to_worker_alias_is_protected_from_generic_archive(self) -> None:
+        self.assertTrue(
+            self.module.is_direct_owner_instruction_record(
+                {
+                    "from": "Sofia More <sofia.more@koval-distillery.com>",
+                    "to": "sonat@kovaldistillery.com",
+                    "cc": "vanessa.sterling@kovaldistillery.com",
+                }
+            )
+        )
+
+    def test_external_message_to_worker_alias_is_not_treated_as_internal_instruction(self) -> None:
+        self.assertFalse(
+            self.module.is_direct_owner_instruction_record(
+                {
+                    "from": "Vendor <vendor@example.com>",
+                    "to": "vanessa.sterling@kovaldistillery.com",
+                    "cc": "",
+                }
+            )
+        )
+
     def test_scheduled_action_draft_gets_canonical_task_packet(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             state_dir = Path(tmpdir)

@@ -34,7 +34,7 @@ class ContextTests(unittest.TestCase):
         import json, os, tomllib
         with tempfile.TemporaryDirectory(dir=ROOT / 'tests/workspaceboard') as tmp:
             fake = pathlib.Path(tmp) / 'fake-codex'
-            fake.write_text('#!/usr/local/bin/python3.13\nimport sys,json\nprint(json.dumps(sys.argv[1:]))\n')
+            fake.write_text('#!/usr/local/opt/python@3.15/bin/python3.15\nimport sys,json\nprint(json.dumps(sys.argv[1:]))\n')
             fake.chmod(0o700)
             for name in ['robertcodex', 'sonatcodex', 'dmytrocodex']:
                 base = subprocess.check_output(['git','show',f'HEAD:scripts/{name}'],cwd=ROOT,text=True)
