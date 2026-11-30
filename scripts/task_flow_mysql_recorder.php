@@ -1003,6 +1003,15 @@ function task_flow_closeout_has_proof_marker(array $row): bool
     if (task_flow_has_sent_proof($row)) {
         return true;
     }
+    // Record receives a flat packet; DB readbacks store its explicit markers in packet_json.
+    if (!array_key_exists('packet_json', $row) && task_flow_has_result_readback($row)) {
+        foreach (['proof_marker', 'closeout_proof_marker'] as $field) {
+            $marker = $row[$field] ?? '';
+            if (is_string($marker) && task_flow_non_pending_value($marker) !== '') {
+                return true;
+            }
+        }
+    }
     foreach (['proof', 'proof_marker', 'closeout_proof_marker', 'message_id', 'no_action_reason'] as $field) {
         if (task_flow_non_pending_value((string) ($packet[$field] ?? '')) !== '') {
             return true;

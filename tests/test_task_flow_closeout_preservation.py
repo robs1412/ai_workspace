@@ -9,6 +9,32 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class CloseoutPreservationTest(unittest.TestCase):
+    def test_flat_completion_receipt_requires_a_result_and_explicit_marker(self):
+        source = (ROOT / 'scripts/task_flow_mysql_recorder.php').read_text()
+        definitions = source.split("\n$command = $argv[1] ?? '';", 1)[0]
+        harness = r"""
+$record = ['status'=>'completed', 'verification_readback'=>'Verified exact business record 982.'];
+foreach ([
+    'explicit' => $record + ['closeout_proof_marker'=>'H6529 / order 982'],
+    'worker' => $record + ['proof_marker'=>'ORDER_982'],
+    'stored' => $record + ['packet_json'=>['proof_marker'=>'ORDER_982']],
+    'without_result' => ['status'=>'completed','proof_marker'=>'ORDER_982'],
+    'pending' => $record + ['proof_marker'=>'pending-verification'],
+    'structured' => $record + ['proof_marker'=>['id'=>982]],
+    'inbound_id' => $record + ['message_id'=>'<inbound@example.test>'],
+    'review' => ['status'=>'review_ready', 'proof_marker'=>'ORDER_982'] + $record,
+] as $name=>$row) {
+    $result[$name] = task_flow_closeout_has_proof_marker($row);
+}
+echo json_encode($result);
+"""
+        result = subprocess.run(['php'], input=definitions + "\n" + harness,
+                                text=True, capture_output=True, check=True)
+        self.assertEqual(json.loads(result.stdout), {
+            'explicit': True, 'worker': True, 'stored': True, 'without_result': False,
+            'pending': False, 'structured': False, 'inbound_id': False, 'review': False,
+        })
+
     def test_verified_closeouts_survive_weaker_monitor_events(self):
         source = (ROOT / 'scripts/task_flow_mysql_recorder.php').read_text()
         # Load the actual function definitions without invoking the CLI or a live DB.
