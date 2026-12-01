@@ -1566,10 +1566,55 @@ def main() -> int:
         return run_cycle(args)
 
 
+def poll_blocked_notices(helper, dry_run=False):
+    def run_helper(*args):
+        return subprocess.run([resolve_php(), str(helper), *args], check=True,
+                              capture_output=True, text=True, timeout=35).stdout
+
+    batch = json.loads(run_helper("preview" if dry_run else "poll"))
+    pending = batch["pending"]
+    if dry_run or not pending:
+        return batch
+    if not batch["manager"]:
+        raise RuntimeError("Blocked email cases queued pending a live Task Manager")
+    message = (
+        "P14 blocked-email intake under OPS 388243. Review these durable case keys: "
+        + ", ".join(pending)
+        + ". Look up each blocked_notice_opened event and its exact source event. Establish who gave "
+        "the task from its source, including for a worker that ended early. Never infer the recipient "
+        "from its title. Reconcile duplicate board and Task Flow cases and prior Sent before sending. "
+        "Prepare a short email to the verified requester alone with what is stuck, who owns recovery, "
+        "and a direct, current requester-specific Decide link. Verify scope, recipient and link at send time. "
+        "Use the original task context even if it has since recovered, and say what changed. "
+        "Follow the Robert-only first-draft review and December 3 pilot; expansion needs explicit "
+        "post-test approval. Read the latest verified approval on the P14 project before acting. "
+        "Hold unresolved ownership, restricted content and unapproved sends with a dated follow-up in DB. "
+        "A notice does not authorize action on the underlying task. After a permitted send verify actual "
+        "Sent and record a closed_with_proof handoff per case, entry_uuid equal to its case key and "
+        "task_flow_dedupe_key ai-project-p14-queue-decisions-20261109, with proof fields recipient, "
+        "sent_uid, message_id, decision_host and decision_url_sha256 (hash the exact verified link in "
+        "Sent; keep its private path out of handoffs). For duplicate cases cite the same verified email. "
+        "An internal routing receipt or draft leaves the email obligation open."
+    )
+    base = os.environ.get("WORKSPACEBOARD_URL", DEFAULT_WORKSPACEBOARD_URL).rstrip("/")
+    reply = post_json(f"{base}/api/session-message", {
+        "session_id": batch["manager"], "message": message, "wait_ms": 500,
+    })
+    if (reply.get("prompt_delivery") or {}).get("delivered") is not True:
+        raise RuntimeError("Blocked email cases queued pending confirmed worker receipt")
+    run_helper("received", *pending)
+    return batch
+
+
 def run_cycle(args) -> int:
     recorder = Path(args.recorder)
     board_recorder = Path(args.workspaceboard_recorder)
     state_dir = Path(args.state_dir)
+    try:
+        poll_blocked_notices(Path(__file__).with_name("blocked_notice_poll.php"), args.dry_run)
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+        # Failure in blocker routing must not stop scheduled work. The DB retains the cases for retry.
+        print(f"Blocked email intake failed ({type(error).__name__})", file=sys.stderr)
     guard = FanoutGuard(
         state_dir,
         max_sessions_per_run=args.max_new_worker_sessions,
