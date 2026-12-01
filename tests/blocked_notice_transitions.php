@@ -26,3 +26,10 @@ foreach (['board','flow'] as $source) {
     if (count(noticeStream($db,$source,0,'2026-12-02')[1])!==3) throw new RuntimeException('Missing initial block');
 }
 echo "Board and Task Flow transition fixtures passed.\n";
+if (noticeCurrentEpisode($db,'s')!==7 || noticeCurrentEpisode($db,'unknown')!==null) throw new RuntimeException('Current episode mismatch');
+$board->execute([9,'s','record_work_state','{"work_state":"blocked"}']);
+if (noticeCurrentEpisode($db,'s')!==7) throw new RuntimeException('Heartbeat split episode');
+$board->execute([10,'s','superseded_ops_worker_dispatch','{}']);
+if (noticeCurrentEpisode($db,'s')!==null) throw new RuntimeException('Recovered dispatch still open');
+$board->execute([11,'s','closed_unfinished_work_state_reconcile','{}']);
+if (noticeCurrentEpisode($db,'s')!==11) throw new RuntimeException('New occurrence after recovery missed');

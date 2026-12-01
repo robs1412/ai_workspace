@@ -3,8 +3,8 @@ declare(strict_types=1);
 
 // Both event streams are append-only. Keep discovery and its cursor in one transaction.
 const NOTICE_PROJECT = 'ai-project-p14-queue-decisions-20261109';
-const BOARD_STATES = "event IN ('record_work_state','closed_unfinished_work_state_reconcile')";
-const BOARD_STATE = "CASE WHEN event='closed_unfinished_work_state_reconcile' THEN 'blocked' ELSE JSON_UNQUOTE(JSON_EXTRACT(details_json,'$.work_state')) END";
+const BOARD_STATES = "event IN ('record_work_state','closed_unfinished_work_state_reconcile','superseded_ops_worker_dispatch')";
+const BOARD_STATE = "CASE WHEN event='closed_unfinished_work_state_reconcile' THEN 'blocked' WHEN event='superseded_ops_worker_dispatch' THEN 'closed_with_proof' ELSE JSON_UNQUOTE(JSON_EXTRACT(details_json,'$.work_state')) END";
 
 function noticeQuery(PDO $db, string $sql, array $params = []): PDOStatement {
     $stmt = $db->prepare($sql);
@@ -45,6 +45,55 @@ function noticeStream(PDO $db, string $stream, int $cursor, string $before): arr
     return [$cursor,$opened];
 }
 
+function noticeOpenOnce(PDO $db, string $key, array $case, bool $preview=false): bool {
+    $existing = noticeQuery($db, "SELECT id FROM ai_task_flow_events WHERE dedupe_key=? AND event='blocked_notice_opened' LIMIT 1", [$key]);
+    if ($existing->fetchColumn() !== false) return false;
+    if (!$preview) noticeLog($db, $key, 'blocked_notice_opened', $case);
+    return true;
+}
+
+function noticeCurrentEpisode(PDO $db, string $session): ?int {
+    // Read only the trailing run. A blocked heartbeat belongs to the first event in that run.
+    $events = noticeQuery($db, 'SELECT id,' . BOARD_STATE . ' AS state FROM workspaceboard_events
+        WHERE session_id=? AND ' . BOARD_STATES . ' ORDER BY id DESC', [$session]);
+    $first = null;
+    while ($event = $events->fetch(PDO::FETCH_ASSOC)) {
+        if ($event['state'] !== 'blocked') break;
+        $first = (int)$event['id'];
+    }
+    $events->closeCursor();
+    return $first;
+}
+
+function noticeEnrollCurrent(PDO $db, bool $preview): array {
+    $result = ['created'=>[], 'existing'=>[], 'needs_source_review'=>[]];
+    $db->beginTransaction();
+    try {
+        if (!noticeQuery($db, 'SELECT dedupe_key FROM ai_task_flow_packets WHERE dedupe_key=? AND archived_at IS NULL FOR UPDATE', [NOTICE_PROJECT])->fetchColumn()) {
+            throw new RuntimeException('Missing active P14 project');
+        }
+        $sessions = noticeQuery($db, "SELECT session_id FROM workspaceboard_session_work_state
+            WHERE work_state='blocked' ORDER BY session_id")->fetchAll(PDO::FETCH_COLUMN);
+        foreach ($sessions as $session) {
+            $event = noticeCurrentEpisode($db, $session);
+            if ($event === null) {
+                $result['needs_source_review'][] = $session;
+                continue;
+            }
+            $key = "p14-notice-board-$event";
+            $case = ['source'=>'board','event_id'=>$event,'subject'=>$session];
+            $fresh = noticeOpenOnce($db, $key, $case, $preview);
+            $result[$fresh ? 'created' : 'existing'][$session] = $key;
+        }
+        if ($preview) $db->rollBack();
+        else $db->commit();
+    } catch (Throwable $error) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $error;
+    }
+    return $result;
+}
+
 function noticePoll(PDO $db, bool $preview): array {
     $db->beginTransaction();
     try {
@@ -61,7 +110,7 @@ function noticePoll(PDO $db, bool $preview): array {
             $opened += $cases;
         }
         if (!$preview) {
-            foreach ($opened as $key=>$case) noticeLog($db, $key, 'blocked_notice_opened', $case);
+            foreach ($opened as $key=>$case) noticeOpenOnce($db, $key, $case);
             if (!$last || $cursors !== $next) noticeLog($db, $project, 'blocked_notice_cursor', $next);
         }
         $db->commit();
@@ -78,9 +127,14 @@ function noticePoll(PDO $db, bool $preview): array {
             AND JSON_UNQUOTE(JSON_EXTRACT(h.proof_json,'$.recipient')) LIKE '%@%'
             AND JSON_UNQUOTE(JSON_EXTRACT(h.proof_json,'$.decision_host')) = 'decide.koval.lan'
             AND JSON_UNQUOTE(JSON_EXTRACT(h.proof_json,'$.decision_url_sha256')) REGEXP '^[a-f0-9]{64}$')
+          AND NOT EXISTS (SELECT 1 FROM ai_task_flow_handoff_entries x
+            WHERE x.entry_uuid=CONCAT(n.dedupe_key,'-no-send') AND x.task_flow_dedupe_key=?
+              AND x.state='no_action_closed' AND JSON_VALUE(x.proof_json,'$.case_key')=n.dedupe_key
+              AND JSON_VALUE(x.proof_json,'$.email_obligation')='not_applicable_no_action'
+              AND LENGTH(TRIM(JSON_VALUE(x.proof_json,'$.no_send_reason')))>0)
           AND NOT EXISTS (SELECT 1 FROM ai_task_flow_events d WHERE d.dedupe_key=n.dedupe_key
             AND d.event='blocked_notice_worker_received' AND d.logged_at > NOW() - INTERVAL 1 DAY)
-        ORDER BY n.id LIMIT 12", [NOTICE_PROJECT])->fetchAll(PDO::FETCH_COLUMN);
+        ORDER BY n.id LIMIT 12", [NOTICE_PROJECT,NOTICE_PROJECT])->fetchAll(PDO::FETCH_COLUMN);
     // Match Workspaceboard's canonical AI Task Manager role, including a replacement session.
     $managers = noticeQuery($db, "SELECT session_id FROM workspaceboard_sessions
         WHERE workspace_key='ai' AND runtime_status='live'
@@ -97,6 +151,8 @@ function noticeMain(array $argv): void {
     $action = $argv[1] ?? '';
     if (in_array($action, ['poll','preview'], true)) {
         echo json_encode(noticePoll($db, $action === 'preview'), JSON_THROW_ON_ERROR), PHP_EOL;
+    } elseif (in_array($action, ['enroll-current','preview-current'], true)) {
+        echo json_encode(noticeEnrollCurrent($db, $action === 'preview-current'), JSON_THROW_ON_ERROR), PHP_EOL;
     } elseif ($action === 'received') {
         foreach (array_slice($argv, 2) as $key) {
             if (!preg_match('/^p14-notice-(board|flow)-[1-9][0-9]*$/D', $key)) throw new InvalidArgumentException('Invalid case');
@@ -104,7 +160,7 @@ function noticeMain(array $argv): void {
             noticeLog($db, $key, 'blocked_notice_worker_received', ['channel'=>'workspaceboard']);
         }
     } else {
-        throw new InvalidArgumentException('Use poll, preview, or received');
+        throw new InvalidArgumentException('Use poll, preview, enroll-current, preview-current, or received');
     }
 }
 
