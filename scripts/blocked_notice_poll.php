@@ -71,7 +71,7 @@ function noticePoll(PDO $db, bool $preview): array {
     }
     $pending = noticeQuery($db, "SELECT n.dedupe_key FROM ai_task_flow_events n
         WHERE n.event='blocked_notice_opened' AND NOT EXISTS (
-          SELECT 1 FROM ai_task_flow_handoff_entries h WHERE h.entry_uuid=n.dedupe_key
+          SELECT 1 FROM ai_task_flow_handoff_entries h WHERE h.entry_uuid IN (n.dedupe_key, CONCAT(n.dedupe_key,'-sent'))
             AND h.task_flow_dedupe_key=? AND h.state='closed_with_proof'
             AND JSON_UNQUOTE(JSON_EXTRACT(h.proof_json,'$.sent_uid')) REGEXP '^[1-9][0-9]*$'
             AND JSON_UNQUOTE(JSON_EXTRACT(h.proof_json,'$.message_id')) REGEXP '^<[^<> ]+@[^<> ]+>$'

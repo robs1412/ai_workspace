@@ -1590,7 +1590,7 @@ def poll_blocked_notices(helper, dry_run=False):
         "post-test approval. Read the latest verified approval on the P14 project before acting. "
         "Hold unresolved ownership, restricted content and unapproved sends with a dated follow-up in DB. "
         "A notice does not authorize action on the underlying task. After a permitted send verify actual "
-        "Sent and record a closed_with_proof handoff per case, entry_uuid equal to its case key and "
+        "Sent and record a closed_with_proof handoff per case, entry_uuid equal to its case key plus '-sent' and "
         "task_flow_dedupe_key ai-project-p14-queue-decisions-20261109, with proof fields recipient, "
         "sent_uid, message_id, decision_host and decision_url_sha256 (hash the exact verified link in "
         "Sent; keep its private path out of handoffs). For duplicate cases cite the same verified email. "

@@ -48,3 +48,4 @@ class NoticeRoutingTests(unittest.TestCase):
         self.run_batch(delivered=True)
         self.assertEqual(self.command.call_args.args[0][2:], ["received", *self.pending])
         self.assertEqual(self.post.call_args.args[1]["session_id"], "existing-worker")
+        self.assertIn("case key plus '-sent'", self.post.call_args.args[1]["message"])
