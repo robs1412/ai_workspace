@@ -132,9 +132,18 @@ function noticePoll(PDO $db, bool $preview): array {
               AND x.state='no_action_closed' AND JSON_VALUE(x.proof_json,'$.case_key')=n.dedupe_key
               AND JSON_VALUE(x.proof_json,'$.email_obligation')='not_applicable_no_action'
               AND LENGTH(TRIM(JSON_VALUE(x.proof_json,'$.no_send_reason')))>0)
+          AND NOT EXISTS (SELECT 1 FROM ai_task_flow_handoff_entries r
+            WHERE r.entry_uuid=CONCAT(n.dedupe_key,'-review') AND r.task_flow_dedupe_key=?
+              AND r.state='waiting' AND JSON_VALUE(r.proof_json,'$.case_key')=n.dedupe_key
+              AND JSON_VALUE(r.proof_json,'$.notice_event_id')=n.id
+              AND JSON_VALUE(r.proof_json,'$.email_obligation')='open'
+              AND LENGTH(TRIM(JSON_VALUE(r.proof_json,'$.recovery_owner')))>0
+              AND r.created_at > NOW() - INTERVAL 1 DAY
+              AND CONVERT_TZ(STR_TO_DATE(LEFT(JSON_VALUE(r.proof_json,'$.next_check_at'),19),'%Y-%m-%dT%H:%i:%s'),
+                  RIGHT(JSON_VALUE(r.proof_json,'$.next_check_at'),6),'+00:00') > UTC_TIMESTAMP())
           AND NOT EXISTS (SELECT 1 FROM ai_task_flow_events d WHERE d.dedupe_key=n.dedupe_key
             AND d.event='blocked_notice_worker_received' AND d.logged_at > NOW() - INTERVAL 1 DAY)
-        ORDER BY n.id LIMIT 12", [NOTICE_PROJECT,NOTICE_PROJECT])->fetchAll(PDO::FETCH_COLUMN);
+        ORDER BY n.id LIMIT 12", [NOTICE_PROJECT,NOTICE_PROJECT,NOTICE_PROJECT])->fetchAll(PDO::FETCH_COLUMN);
     // Match Workspaceboard's canonical AI Task Manager role, including a replacement session.
     $managers = noticeQuery($db, "SELECT session_id FROM workspaceboard_sessions
         WHERE workspace_key='ai' AND runtime_status='live'
