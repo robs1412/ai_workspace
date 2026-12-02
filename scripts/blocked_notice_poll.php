@@ -48,7 +48,7 @@ function noticeStream(PDO $db, string $stream, int $cursor, string $before): arr
 function noticeOpenOnce(PDO $db, string $key, array $case, bool $preview=false): bool {
     $existing = noticeQuery($db, "SELECT id FROM ai_task_flow_events WHERE dedupe_key=? AND event='blocked_notice_opened' LIMIT 1", [$key]);
     if ($existing->fetchColumn() !== false) return false;
-    if (!$preview) noticeLog($db, $key, 'blocked_notice_opened', $case);
+    if (!$preview) noticeLog($db, $key, 'blocked_notice_opened', $case + ['email_state'=>'not_sent', 'decision_outcome'=>null]);
     return true;
 }
 
@@ -153,6 +153,74 @@ function noticePoll(PDO $db, bool $preview): array {
         'manager'=>count($managers) === 1 ? $managers[0] : null];
 }
 
+function noticeAuditList(PDO $db): array {
+    $rows = noticeQuery($db, "SELECT p.dedupe_key, p.packet_json, h.id, h.proof_json
+        FROM ai_task_flow_handoff_entries h
+        JOIN ai_task_flow_packets p ON h.entry_uuid=CONCAT(p.dedupe_key,'-sent')
+        WHERE h.task_flow_dedupe_key=? AND h.state='closed_with_proof' AND p.archived_at IS NULL
+          AND p.dedupe_key LIKE 'p14-notice-%'
+          AND JSON_VALUE(p.packet_json,'$.decide_requests.decision.request_id') IS NOT NULL
+          AND (JSON_VALUE(p.packet_json,'$.blocked_decision_audit.outcome.state') IS NULL
+            OR JSON_VALUE(p.packet_json,'$.blocked_decision_audit.outcome.state')='pending')
+          AND (JSON_VALUE(p.packet_json,'$.blocked_decision_audit.outcome.checked_at') IS NULL
+            OR LEFT(JSON_VALUE(p.packet_json,'$.blocked_decision_audit.outcome.checked_at'),19)
+                 < DATE_FORMAT(UTC_TIMESTAMP() - INTERVAL 5 MINUTE,'%Y-%m-%dT%H:%i:%s'))
+        ORDER BY JSON_VALUE(p.packet_json,'$.blocked_decision_audit.outcome.checked_at'),h.id LIMIT 12", [NOTICE_PROJECT]);
+    $cases=[];
+    foreach ($rows as $row) {
+        $packet=json_decode($row['packet_json'],true,512,JSON_THROW_ON_ERROR);
+        $sent=json_decode($row['proof_json'],true,512,JSON_THROW_ON_ERROR);
+        if (empty($sent['sent_uid']) || empty($sent['recipient']) || empty($sent['decision_url_sha256'])) continue;
+        $cases[]=['case_key'=>$row['dedupe_key'],'sent_handoff'=>(int)$row['id'],
+            'requests'=>$packet['decide_requests'],'recipient'=>$packet['decide_recipient'],
+            'decision_url_sha256'=>$sent['decision_url_sha256']];
+    }
+    return $cases;
+}
+
+function noticeAuditRecord(PDO $db, array $data): array {
+    $key=$data['case_key'];
+    $outcome=$data['outcome'];
+    if (!in_array($outcome['state'], ['pending','answered','already_resolved','expired','withdrawn'], true))
+        throw new InvalidArgumentException('Unverified outcome');
+    $db->beginTransaction();
+    try {
+        $row=noticeQuery($db,'SELECT packet_json FROM ai_task_flow_packets WHERE dedupe_key=? AND archived_at IS NULL FOR UPDATE',[$key])->fetch(PDO::FETCH_ASSOC);
+        $packet=json_decode($row['packet_json']??'{}',true,512,JSON_THROW_ON_ERROR);
+        $primary=$packet['decide_requests']['decision']??[];
+        if (($primary['request_id']??null)!==$data['decision_request_id']
+            || !in_array($outcome['request_id'],array_column($packet['decide_requests'],'request_id'),true))
+            throw new RuntimeException('Decision revision changed');
+        $old=$packet['blocked_decision_audit']??[];
+        if (($old['decision_request_id']??null)===$primary['request_id']
+            && !empty($old['outcome']['state']) && $old['outcome']['state']!=='pending') {
+            $db->commit();
+            return ['status'=>'recorded'];
+        }
+        $proofJson=noticeQuery($db,'SELECT proof_json FROM ai_task_flow_handoff_entries WHERE id=? AND entry_uuid=? AND task_flow_dedupe_key=? AND state=?',
+            [$data['sent_handoff'],$key.'-sent',NOTICE_PROJECT,'closed_with_proof'])->fetchColumn();
+        $sent=json_decode($proofJson?:'{}',true,512,JSON_THROW_ON_ERROR);
+        if (!filter_var($sent['recipient']??null,FILTER_VALIDATE_EMAIL) || empty($sent['sent_uid']) || empty($sent['message_id'])
+            || !hash_equals($sent['decision_url_sha256']??'',hash('sha256',$primary['link']))) throw new RuntimeException('Delivery receipt differs');
+        $at=$sent['sent_at']??($packet['verified_legacy_sent_at']??null);
+        $record=['decision_request_id'=>$primary['request_id'],'decision_link'=>$primary['link'],
+            'sent_at'=>$at,'recipient'=>$sent['recipient'],'sent_uid'=>(int)$sent['sent_uid'],'message_id'=>$sent['message_id'],
+            'sent_handoff'=>(int)$data['sent_handoff'],'outcome'=>$outcome];
+        $packet['blocked_decision_audit']=$record;
+        noticeQuery($db,'UPDATE ai_task_flow_packets SET packet_json=? WHERE dedupe_key=?',[json_encode($packet,JSON_THROW_ON_ERROR),$key]);
+        if (($old['outcome']['state']??null)!==$outcome['state'] || ($old['decision_request_id']??null)!==$primary['request_id']) {
+            // Keep the recipient-bound link in the canonical packet only.
+            unset($record['decision_link']);
+            noticeLog($db,$key,'blocked_decision_audit',$record);
+        }
+        $db->commit();
+        return ['status'=>'recorded'];
+    } catch (Throwable $e) {
+        $db->rollBack();
+        throw $e;
+    }
+}
+
 function noticeMain(array $argv): void {
     require_once '/Users/werkstatt/ops/bootstrap.php';
     $db = get_event_pdo();
@@ -162,6 +230,10 @@ function noticeMain(array $argv): void {
         echo json_encode(noticePoll($db, $action === 'preview'), JSON_THROW_ON_ERROR), PHP_EOL;
     } elseif (in_array($action, ['enroll-current','preview-current'], true)) {
         echo json_encode(noticeEnrollCurrent($db, $action === 'preview-current'), JSON_THROW_ON_ERROR), PHP_EOL;
+    } elseif ($action === 'audit-list') {
+        echo json_encode(noticeAuditList($db), JSON_THROW_ON_ERROR), PHP_EOL;
+    } elseif ($action === 'audit-record') {
+        echo json_encode(noticeAuditRecord($db, json_decode(stream_get_contents(STDIN), true, 512, JSON_THROW_ON_ERROR)), JSON_THROW_ON_ERROR), PHP_EOL;
     } elseif ($action === 'received') {
         foreach (array_slice($argv, 2) as $key) {
             if (!preg_match('/^p14-notice-(board|flow)-[1-9][0-9]*$/D', $key)) throw new InvalidArgumentException('Invalid case');

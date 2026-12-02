@@ -1600,7 +1600,7 @@ def poll_blocked_notices(helper, dry_run=False):
         "A notice does not authorize action on the underlying task. After a permitted send verify actual "
         "Sent and record a closed_with_proof handoff per case, entry_uuid equal to its case key plus '-sent' and "
         "task_flow_dedupe_key ai-project-p14-queue-decisions-20261109, with proof fields recipient, "
-        "sent_uid, message_id, decision_host and decision_url_sha256 (hash the exact verified link in "
+        "sent_uid, message_id, sent_at (ISO timestamp from verified Sent), decision_request_id, decision_host and decision_url_sha256 (hash the exact verified link in "
         "Sent; keep its private path out of handoffs). For duplicate cases cite the same verified email. "
         "When the verified email hands the only outstanding worker action to its creator, record "
         "waiting for the reply with a dated next check on the exact Task Flow occurrence and worker; "
@@ -1626,6 +1626,13 @@ def run_cycle(args) -> int:
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
         # Failure in blocker routing must not stop scheduled work. The DB retains the cases for retry.
         print(f"Blocked email intake failed ({type(error).__name__})", file=sys.stderr)
+    if not args.dry_run:
+        audit = Path(__file__).with_name("blocked_decision_audit.py")
+        if audit.is_file():
+            try:
+                subprocess.run([sys.executable, str(audit)], check=True, capture_output=True, timeout=48)
+            except (OSError, subprocess.SubprocessError) as error:
+                print(f"Blocked decision audit failed ({type(error).__name__})", file=sys.stderr)
     guard = FanoutGuard(
         state_dir,
         max_sessions_per_run=args.max_new_worker_sessions,
