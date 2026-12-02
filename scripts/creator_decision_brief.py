@@ -26,9 +26,21 @@ def brief_block(brief):
         if day.isoformat() != entry["date"] or not entry["label"].strip():
             raise ValueError("Each occurrence needs an exact ISO date and a human-readable label")
         display = f"{day:%B} {day.day}, {day.year}"
-        items.append(f"<li><time datetime=\"{day.isoformat()}\">{display}</time> · {escape(entry['label'])}</li>")
-    sections = "".join(f"<h3>{title}</h3><p>{escape(brief[field].strip())}</p>" for field, title in SECTIONS.items())
-    return {"type": "html", "html": "<article><h3>When it happened</h3><ul>" + "".join(items) + "</ul>" + sections + "</article>"}
+        items.append(f"<time datetime=\"{day.isoformat()}\">{display}</time> · {escape(entry['label'])}")
+    occurrences = items[0]
+    if len(items) > 1:
+        extra = "".join(f"<li>{item}</li>" for item in items[1:])
+        extra_count = len(items) - 1
+        label = "date" if extra_count == 1 else "dates"
+        occurrences += f"<details><summary>{extra_count} more {label}</summary><ul>{extra}</ul></details>"
+    summary = (
+        '<table><tbody><tr><th scope="row">Occurrence</th><td>' + occurrences + '</td></tr>'
+        '<tr><th scope="row">Decision needed</th><td>' + escape(brief["question"].strip()) + '</td></tr>'
+        '<tr><th scope="row">In your answer</th><td>' + escape(brief["needed"].strip()) + '</td></tr></tbody></table>'
+    )
+    detail_fields = {"verified": "Verified", "after": "Next step", "source": "Source"}
+    details = "".join(f"<dt>{label}</dt><dd>{escape(brief[key].strip())}</dd>" for key, label in detail_fields.items())
+    return {"type": "html", "html": "<article>" + summary + "<details><summary>Details</summary><dl>" + details + "</dl></details></article>"}
 
 
 def decision_manifest(brief, answers):
