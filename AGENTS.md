@@ -85,6 +85,7 @@ This root file is intentionally compact. Do not preload long lane histories, han
 
 ## Completion Notes
 
+- Finish every authorized step needed to deliver the requested outcome. A commit, push, queue entry, or first failed check is an intermediate result when deploy, execution, or verification is still in scope. If a step fails, diagnose the cause, try an approved recovery path, and finish independent checks before ending the turn. Use the final response to report the verified outcome. If a step genuinely requires the owner or an external change, state the exact blocker, what was tried, and the one action needed to resume. Use waiting only for a real external dependency or a scheduled occurrence, with its trigger or next check time.
 - Finish repository work by committing the task's changes and pushing to the configured upstream when authorized. Verify a clean working tree and matching local and remote commit IDs. Record unrelated work, local-only exceptions, or a sync blocker in the DB handoff.
 - When a task finishes, close the browsers, programs, and helper processes started solely for that task through their normal shutdown path. Verify the task-owned process tree has exited before calling cleanup complete. Save work first and preserve shared services, reusable authenticated sessions, and processes owned by other active tasks.
 - For task-mode durable notes, write a DB handoff entry with what finished, what changed, and any exact blocker or next step. Markdown notes are optional projections only and must not be the only durable record.
