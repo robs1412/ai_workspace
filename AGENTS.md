@@ -28,6 +28,12 @@ This root file is intentionally compact. Do not preload long lane histories, han
 
 - Persona business emails and human-facing event/task notes must use the responsible persona name and business facts; omit internal tool attribution such as "Created by Codex/Vanessa". Preserve technical provenance in internal audit records. Source: Robert, May 26, 2026, Chi Town tasting follow-up.
 
+## Zero Blocked Work
+
+- **Workspaceboard operating target: zero blocked sessions.** Task Manager owns continuous source-first recovery. Check the exact source and current task, finish work within existing authority, and record completion or no-action proof. Recover or reroute dead workers internally. Keep future work or existing reply waits with a named owner and an exact next check.
+- **P14 decision email is live under OPS 388243 (Robert input 8989).** When internal recovery fails and a human answer is still needed, send one decision email to the verified original human requester with one current, requester-specific Decide link. Verify original instructions for proxy-created tasks, reconcile duplicates and prior Sent, and skip questions already resolved. Record actual Sent recipient, Message-ID, UID and link verification, then move the case to Awaiting decision with a dated check. A draft or routing receipt does not count as delivery. The decision request does not authorize the underlying action.
+- **AI Health watches for recurrence.** Detect newly blocked sessions, dead workers, overdue reviews and missing next checks. Route them to Task Manager and verify the resulting disposition or Sent proof. Report the live blocked count and any unresolved cases. Keep genuine open work visible until there is proof, an owned wait, or an exact recovery blocker.
+
 ## Task Tracking
 
 - Primary durable task state is the DB-backed task spine: OPS/Portal task IDs when available, Workspaceboard Task Flow state, and DB-backed Task Flow handoff entries that cite those IDs.
