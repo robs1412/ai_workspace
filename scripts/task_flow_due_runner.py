@@ -1577,12 +1577,20 @@ def poll_blocked_notices(helper, dry_run=False):
         return batch
     if not batch["manager"]:
         raise RuntimeError("Blocked email cases queued pending a live Task Manager")
+    # Persist before posting. A timeout or a prompt left in the composer does
+    # not prove delivery and must not select these same cases on the next poll.
+    run_helper("attempted", *pending)
+    dispatch_id = os.urandom(8).hex()
     message = (
-        "P14 blocked-email intake under OPS 388243. Review these durable case keys: "
+        f"P14 intake dispatch {dispatch_id} for OPS 388243.\n"
+        "Review these durable case keys: "
         + ", ".join(pending)
         + ". Look up each blocked_notice_opened event and its exact source event. Establish who gave "
         "the task from its original instruction or authenticated creator record. Resolve proxy-created OPS tasks back to the human who assigned the work. Never infer the recipient "
-        "from its title. Reconcile duplicate board and Task Flow cases and prior Sent before sending. "
+        "from its title. First use source evidence and existing authority to resolve the block yourself. "
+        "If that succeeds, record the outcome and no-send proof. Recover or reroute dead workers internally. "
+        "Reconcile duplicate board and Task Flow cases and prior Sent before sending. "
+        "Only prepare a decision email for a question that still requires a human answer or approval. "
         "Prepare a short email to the verified requester alone with what is stuck, who owns recovery, "
         "and exactly one direct, current, creator-specific Decide link. Put every choice, including "
         "Already resolved, on that page. Write a human-readable title and question, exact occurrence dates "
@@ -1613,10 +1621,19 @@ def poll_blocked_notices(helper, dry_run=False):
         "An internal routing receipt or draft leaves the email obligation open."
     )
     base = os.environ.get("WORKSPACEBOARD_URL", DEFAULT_WORKSPACEBOARD_URL).rstrip("/")
-    reply = post_json(f"{base}/api/session-message", {
-        "session_id": batch["manager"], "message": message, "wait_ms": 500,
-    })
-    if (reply.get("prompt_delivery") or {}).get("delivered") is not True:
+    try:
+        reply = post_json(f"{base}/api/session-message", {
+            "session_id": batch["manager"], "message": message, "wait_ms": 4000,
+        })
+    except RuntimeError as error:
+        # Log only the HTTP status, since the response may include terminal text.
+        cause = error.__cause__
+        status = cause.code if isinstance(cause, urllib.error.HTTPError) else "invalid_response"
+        print(f"P14 intake dispatch {dispatch_id}: Workspaceboard {status}", file=sys.stderr)
+        raise
+    delivery = reply.get("prompt_delivery") or {}
+    if delivery.get("ok") is not True or delivery.get("delivered") is not True:
+        print(f"P14 intake dispatch {dispatch_id}: prompt receipt unverified", file=sys.stderr)
         raise RuntimeError("Blocked email cases queued pending confirmed worker receipt")
     run_helper("received", *pending)
     return batch

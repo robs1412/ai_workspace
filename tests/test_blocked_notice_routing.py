@@ -20,7 +20,7 @@ class NoticeRoutingTests(unittest.TestCase):
              mock.patch.object(runner, "post_json") as post:
             self.command, self.post = command, post
             command.return_value.stdout = json.dumps(self.batch)
-            post.return_value = {"prompt_delivery": {"delivered": delivered}}
+            post.return_value = {"prompt_delivery": {"ok": delivered, "delivered": delivered}}
             runner.poll_blocked_notices(self.helper, dry_run)
 
     def test_preview_has_no_side_effect(self):
@@ -31,7 +31,8 @@ class NoticeRoutingTests(unittest.TestCase):
     def test_failed_delivery_retains_cases(self):
         with self.assertRaises(RuntimeError):
             self.run_batch()
-        self.assertEqual(self.command.call_count, 1)
+        self.assertEqual(self.command.call_count, 2)
+        self.assertEqual(self.command.call_args.args[0][2:], ["attempted", *self.pending])
 
     def test_unavailable_manager_retains_cases(self):
         self.batch["manager"] = None

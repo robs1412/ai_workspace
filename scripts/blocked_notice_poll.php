@@ -143,6 +143,8 @@ function noticePoll(PDO $db, bool $preview): array {
                   RIGHT(JSON_VALUE(r.proof_json,'$.next_check_at'),6),'+00:00') > UTC_TIMESTAMP())
           AND NOT EXISTS (SELECT 1 FROM ai_task_flow_events d WHERE d.dedupe_key=n.dedupe_key
             AND d.event='blocked_notice_worker_received' AND d.logged_at > NOW() - INTERVAL 1 DAY)
+          AND NOT EXISTS (SELECT 1 FROM ai_task_flow_events a WHERE a.dedupe_key=n.dedupe_key
+            AND a.event='blocked_notice_dispatch_attempted' AND a.logged_at > NOW() - INTERVAL 2 HOUR)
         ORDER BY n.id LIMIT 12", [NOTICE_PROJECT,NOTICE_PROJECT,NOTICE_PROJECT])->fetchAll(PDO::FETCH_COLUMN);
     // Match Workspaceboard's canonical AI Task Manager role, including a replacement session.
     $managers = noticeQuery($db, "SELECT session_id FROM workspaceboard_sessions
@@ -345,14 +347,22 @@ function noticeMain(array $argv): void {
         echo json_encode(noticeAuditList($db, $argv[2] ?? null), JSON_THROW_ON_ERROR), PHP_EOL;
     } elseif ($action === 'audit-record') {
         echo json_encode(noticeAuditRecord($db, json_decode(stream_get_contents(STDIN), true, 512, JSON_THROW_ON_ERROR)), JSON_THROW_ON_ERROR), PHP_EOL;
-    } elseif ($action === 'received') {
-        foreach (array_slice($argv, 2) as $key) {
-            if (!preg_match('/^p14-notice-(board|flow)-[1-9][0-9]*$/D', $key)) throw new InvalidArgumentException('Invalid case');
-            if (!noticeQuery($db, "SELECT id FROM ai_task_flow_events WHERE dedupe_key=? AND event='blocked_notice_opened' LIMIT 1", [$key])->fetchColumn()) throw new RuntimeException('Missing notice');
-            noticeLog($db, $key, 'blocked_notice_worker_received', ['channel'=>'workspaceboard']);
+    } elseif (in_array($action, ['attempted', 'received'], true)) {
+        $db->beginTransaction();
+        try {
+            foreach (array_slice($argv, 2) as $key) {
+                if (!preg_match('/^p14-notice-(board|flow)-[1-9][0-9]*$/D', $key)) throw new InvalidArgumentException('Invalid case');
+                if (!noticeQuery($db, "SELECT id FROM ai_task_flow_events WHERE dedupe_key=? AND event='blocked_notice_opened' LIMIT 1", [$key])->fetchColumn()) throw new RuntimeException('Missing notice');
+                $event = $action === 'attempted' ? 'blocked_notice_dispatch_attempted' : 'blocked_notice_worker_received';
+                noticeLog($db, $key, $event, ['channel'=>'workspaceboard']);
+            }
+            $db->commit();
+        } catch (Throwable $error) {
+            $db->rollBack();
+            throw $error;
         }
     } else {
-        throw new InvalidArgumentException('Use poll, preview, enroll-current, preview-current, or received');
+        throw new InvalidArgumentException('Use poll, preview, enroll-current, preview-current, attempted, or received');
     }
 }
 
