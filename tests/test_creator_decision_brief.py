@@ -20,17 +20,22 @@ class CreatorDecisionBriefTest(unittest.TestCase):
         body = manifest["blocks"][0]["html"]
         self.assertIn('datetime="2026-12-01">December 1, 2026', body)
         self.assertIn("&lt;reference&gt;", body)
-        headings = [body.index(label) for label in ("Occurrence", "Decision needed", "In your answer", "<summary>Details", "Verified", "Next step", "Source")]
+        headings = [body.index(label) for label in ("Occurrence", "Decision needed", "In your answer", "<summary>Evidence and next steps", "Verified", "Next step", "Source")]
         self.assertEqual(headings, sorted(headings))
         self.assertEqual(manifest["answers"], self.answers)
-        self.assertIn("<table>", body)
+        self.assertIn('<table class="date-table">', body)
         self.assertNotIn("<details open", body)
 
-    def test_multiple_dates_start_compact_and_retain_every_date(self):
+    def test_two_dates_are_visible_and_longer_lists_stay_collapsed(self):
         self.brief["dates"].append({"date": "2026-12-03", "label": "Second reported date"})
         body = decision_manifest(self.brief, self.answers)["blocks"][0]["html"]
-        self.assertIn("<summary>1 more date</summary>", body)
-        self.assertIn('datetime="2026-12-03"', body)
+        self.assertNotIn("More occurrence dates", body)
+        self.assertLess(body.index('datetime="2026-12-03"'), body.index("Decision needed"))
+        self.brief["dates"].append({"date": "2026-12-05", "label": "Third reported date"})
+        body = decision_manifest(self.brief, self.answers)["blocks"][0]["html"]
+        self.assertIn("<details><summary>More occurrence dates</summary>", body)
+        self.assertIn('datetime="2026-12-05"', body)
+        self.assertNotIn("<details open", body)
 
     def test_missing_dates_and_missing_already_resolved_fail(self):
         with self.assertRaisesRegex(ValueError, "occurrence"):
