@@ -1,6 +1,7 @@
 #!/usr/local/opt/python@3.15/bin/python3.15
-"""Render a Robert pilot email for review from the exact Task Flow request pair."""
+"""Render a Robert pilot email with one verified Decide page."""
 import argparse
+import base64
 from datetime import datetime, timezone
 import json
 import os
@@ -13,32 +14,47 @@ from uuid import UUID
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def verified_page(task_key, record, kind, state, check):
+    request_id = str(UUID(record["request_id"]))
+    local = json.loads((state / "requests" / f"{request_id}.json").read_text())
+    link = local["link"]
+    url = urlsplit(link)
+    ref, separator, role = local["caller_ref"].rpartition(":")
+    if not (local["request_id"] == request_id and link == record["link"]
+            and url.scheme == "https" and url.netloc == "decide.koval.lan"
+            and re.fullmatch(r"/s/[A-Za-z0-9_-]+", url.path) and not url.query and not url.fragment
+            and local["recipient_id"] == "admin" and local["auth"] == "sso"
+            and not local["co_recipients"] and set(local["watchers"]) == {"dmytro", "claude"}
+            and separator and role == kind and (ref == task_key or ref.startswith(task_key + ":"))
+            and datetime.fromisoformat(local["expires_at"].replace("Z", "+00:00")) > datetime.now(timezone.utc)):
+        raise ValueError(f"{kind} request is outside the reviewed scope or expired")
+    result = check(request_id)
+    if result.get("request_id") != request_id or result.get("status") != "pending":
+        raise ValueError(f"{kind} request is no longer pending")
+    return link, ref, local
+
+
 def verified_links(task_key, requests, state, check):
-    links = {}
-    refs = []
-    for kind in ("decision", "dismiss"):
-        record = requests[kind]
-        request_id = str(UUID(record["request_id"]))
-        local = json.loads((state / "requests" / f"{request_id}.json").read_text())
-        link = local["link"]
-        url = urlsplit(link)
-        ref, separator, role = local["caller_ref"].rpartition(":")
-        if not (local["request_id"] == request_id and link == record["link"]
-                and url.scheme == "https" and url.netloc == "decide.koval.lan"
-                and re.fullmatch(r"/s/[A-Za-z0-9_-]+", url.path) and not url.query and not url.fragment
-                and local["recipient_id"] == "admin" and local["auth"] == "sso"
-                and not local["co_recipients"] and set(local["watchers"]) == {"dmytro", "claude"}
-                and separator and role == kind and (ref == task_key or ref.startswith(task_key + ":"))
-                and datetime.fromisoformat(local["expires_at"].replace("Z", "+00:00")) > datetime.now(timezone.utc)):
-            raise ValueError(f"{kind} request is outside the reviewed scope or expired")
-        result = check(request_id)
-        if result.get("request_id") != request_id or result.get("status") != "pending":
-            raise ValueError(f"{kind} request is no longer pending")
-        links[kind] = link
-        refs.append(ref)
-    if refs[0] != refs[1] or links["decision"] == links["dismiss"]:
+    """Validate legacy request pairs for already-sent mail and audit tools."""
+    decision, ref, _ = verified_page(task_key, requests["decision"], "decision", state, check)
+    dismiss, dismiss_ref, _ = verified_page(task_key, requests["dismiss"], "dismiss", state, check)
+    if ref != dismiss_ref or decision == dismiss:
         raise ValueError("Expected a distinct pair for one revision")
-    return links
+    return {"decision": decision, "dismiss": dismiss}
+
+
+def render_email(task_key, packet, state, check):
+    if set(packet["decide_requests"]) != {"decision"}:
+        raise ValueError("Prepare a single Decide page with an Already resolved choice before drafting")
+    link, _, local = verified_page(task_key, packet["decide_requests"]["decision"], "decision", state, check)
+    manifest = local["manifest"]
+    choices = json.loads(base64.urlsafe_b64decode(manifest + "=" * (-len(manifest) % 4)))["answers"]["choices"]
+    if not any(choice["value"] == "already_resolved" and choice["label"] == "Already resolved" for choice in choices):
+        raise ValueError("Decide page is missing the Already resolved choice")
+    subject_context = packet["email_context"].strip()
+    if not subject_context or re.search(r"https?://|www\.", subject_context, re.IGNORECASE):
+        raise ValueError("Use a short explanation with no additional links")
+    return f"Hi Robert,\n\n{subject_context}\n\nReview in Decide: {link}\n\nBest,\n\nFrank"
 
 
 def main():
@@ -61,12 +77,7 @@ $q->execute([$argv[1]]);echo $q->fetchColumn();"""
                               env={**os.environ, "HITL_STATE": str(state)})
         return json.loads(proc.stdout)
 
-    links = verified_links(key, packet["decide_requests"], state, check)
-    print(f"Hi Robert,\n\n{packet['owner_question']}\n\n"
-          f"Review the source and choose a response: {links['decision']}\n\n"
-          f"If this question is already resolved: {links['dismiss']}\n\n"
-          "Confirm your choice on the page. A dismissal sends this reminder back to Frank "
-          "to verify against the source.\n\nFrank")
+    print(render_email(key, packet, state, check))
 
 
 if __name__ == "__main__":
