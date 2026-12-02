@@ -65,8 +65,8 @@ def outcome(case, read=read_verified):
     return result | {"checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
 
 
-def helper(action, payload=None):
-    command = subprocess.run(["php", str(HELPER), action], input=None if payload is None else json.dumps(payload),
+def helper(action, payload=None, case=None):
+    command = subprocess.run(["php", str(HELPER), action, *([case] if case else [])], input=None if payload is None else json.dumps(payload),
                              capture_output=True, text=True, timeout=18, check=True)
     return json.loads(command.stdout)
 
@@ -86,8 +86,9 @@ def audit_case(case):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--read-only", action="store_true")
+    parser.add_argument("--case", help="Audit one exact notice immediately after verified Sent")
     args = parser.parse_args()
-    candidates = helper("audit-list")
+    candidates = helper("audit-list", case=args.case)
     if args.read_only:
         print(json.dumps({"eligible": len(candidates)}))
         return

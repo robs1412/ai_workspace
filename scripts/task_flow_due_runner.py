@@ -1606,9 +1606,10 @@ def poll_blocked_notices(helper, dry_run=False):
         "task_flow_dedupe_key ai-project-p14-queue-decisions-20261109, with proof fields recipient, "
         "sent_uid, message_id, sent_at (ISO timestamp from verified Sent), decision_request_id, decision_host and decision_url_sha256 (hash the exact verified link in "
         "Sent; keep its private path out of handoffs). For duplicate cases cite the same verified email. "
-        "When the verified email hands the only outstanding worker action to its creator, record "
-        "waiting for the reply with a dated next check on the exact Task Flow occurrence and worker; "
-        "verify both readbacks and keep the underlying approval open. "
+        "Immediately after recording Sent, run python3 scripts/blocked_decision_audit.py --case NOTICE_KEY. "
+        "Verify Awaiting decision on the exact Task Flow occurrence and worker, with a dated next check. "
+        "If the original block or assignment has already changed, preserve the newer state. "
+        "Keep the underlying approval open. "
         "An internal routing receipt or draft leaves the email obligation open."
     )
     base = os.environ.get("WORKSPACEBOARD_URL", DEFAULT_WORKSPACEBOARD_URL).rstrip("/")

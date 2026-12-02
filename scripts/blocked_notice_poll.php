@@ -153,7 +153,11 @@ function noticePoll(PDO $db, bool $preview): array {
         'manager'=>count($managers) === 1 ? $managers[0] : null];
 }
 
-function noticeAuditList(PDO $db): array {
+function noticeAuditList(PDO $db, ?string $key = null): array {
+    $filter = $key === null ? '' : ' AND p.dedupe_key = ?';
+    $cadence = $key === null ? "AND (JSON_VALUE(p.packet_json,'$.blocked_decision_audit.outcome.checked_at') IS NULL
+            OR LEFT(JSON_VALUE(p.packet_json,'$.blocked_decision_audit.outcome.checked_at'),19)
+                 < DATE_FORMAT(UTC_TIMESTAMP() - INTERVAL 5 MINUTE,'%Y-%m-%dT%H:%i:%s'))" : '';
     $rows = noticeQuery($db, "SELECT p.dedupe_key, p.packet_json, h.id, h.proof_json
         FROM ai_task_flow_handoff_entries h
         JOIN ai_task_flow_packets p ON h.entry_uuid=CONCAT(p.dedupe_key,'-sent')
@@ -162,10 +166,9 @@ function noticeAuditList(PDO $db): array {
           AND JSON_VALUE(p.packet_json,'$.decide_requests.decision.request_id') IS NOT NULL
           AND (JSON_VALUE(p.packet_json,'$.blocked_decision_audit.outcome.state') IS NULL
             OR JSON_VALUE(p.packet_json,'$.blocked_decision_audit.outcome.state')='pending')
-          AND (JSON_VALUE(p.packet_json,'$.blocked_decision_audit.outcome.checked_at') IS NULL
-            OR LEFT(JSON_VALUE(p.packet_json,'$.blocked_decision_audit.outcome.checked_at'),19)
-                 < DATE_FORMAT(UTC_TIMESTAMP() - INTERVAL 5 MINUTE,'%Y-%m-%dT%H:%i:%s'))
-        ORDER BY JSON_VALUE(p.packet_json,'$.blocked_decision_audit.outcome.checked_at'),h.id LIMIT 12", [NOTICE_PROJECT]);
+          $cadence $filter
+        ORDER BY JSON_VALUE(p.packet_json,'$.blocked_decision_audit.outcome.checked_at'),h.id LIMIT 12",
+        $key === null ? [NOTICE_PROJECT] : [NOTICE_PROJECT,$key]);
     $cases=[];
     foreach ($rows as $row) {
         $packet=json_decode($row['packet_json'],true,512,JSON_THROW_ON_ERROR);
@@ -178,6 +181,98 @@ function noticeAuditList(PDO $db): array {
     return $cases;
 }
 
+function noticeDecisionOrigin(PDO $db, string $key): array {
+    $json=noticeQuery($db,"SELECT details_json FROM ai_task_flow_events
+        WHERE dedupe_key=? AND event='blocked_notice_opened' ORDER BY id LIMIT 1",[$key])->fetchColumn();
+    return $json ? json_decode($json,true,512,JSON_THROW_ON_ERROR) : [];
+}
+
+function noticeUpdateDecisionPacket(PDO $db, string $key, array $packet, string $status, string $note): void {
+    $packet['status']=$status;
+    $packet['next_update']=$note;
+    noticeQuery($db,'UPDATE ai_task_flow_packets SET status=?,next_update=?,packet_json=? WHERE dedupe_key=?',
+        [$status,$note,json_encode($packet,JSON_THROW_ON_ERROR),$key]);
+    noticeQuery($db,'INSERT INTO ai_task_flow_events (dedupe_key,event,status,details_json) VALUES (?,?,?,?)',
+        [$key,'creator_decision_work_state',$status,json_encode(['next_update'=>$note],JSON_THROW_ON_ERROR)]);
+}
+
+function noticeLinkDecisionWait(PDO $db, string $case, array $record, string $note): void {
+    $origin=noticeDecisionOrigin($db,$case);
+    $source=$origin['source']??null;
+    $subject=$origin['subject']??'';
+    $state=$record['outcome']['state'];
+    $pending=$state==='pending';
+    $answered=in_array($state,['answered','already_resolved'],true);
+    $sentAt=strtotime($record['sent_at']);
+    $check=(new DateTimeImmutable($pending ? '+1 day' : '+5 minutes',new DateTimeZone('America/Chicago')))
+        ->format('Y-m-d H:i:s');
+    $marker=['case_key'=>$case,'request_id'=>$record['decision_request_id'],'sent_handoff'=>$record['sent_handoff']];
+    $taskKey=$source==='flow' ? $subject : '';
+    $task=$taskKey ? noticeQuery($db,'SELECT * FROM ai_task_flow_packets
+        WHERE dedupe_key=? AND archived_at IS NULL FOR UPDATE',[$taskKey])->fetch(PDO::FETCH_ASSOC) : null;
+    $session=$source==='board' ? $subject : ($task['workspaceboard_session']??'');
+    $board=$session ? noticeQuery($db,'SELECT * FROM workspaceboard_session_work_state
+        WHERE session_id=? FOR UPDATE',[$session])->fetch(PDO::FETCH_ASSOC) : null;
+    $episode=$board && $board['work_state']==='blocked' ? noticeCurrentEpisode($db,$session) : null;
+    $event=$episode ? noticeQuery($db,'SELECT UNIX_TIMESTAMP(logged_at) FROM workspaceboard_events WHERE id=?',[$episode])->fetchColumn() : null;
+    $matchingBoard=$board && ($source==='board' ? (int)$episode===(int)$origin['event_id']
+        : $board['taskflow_key']===$taskKey) && $event && (int)$event<=$sentAt;
+    if ($source==='board' && $board) {
+        $taskKey=$board['taskflow_key'];
+        $opened=noticeQuery($db,'SELECT details_json FROM workspaceboard_events WHERE id=? AND session_id=?',
+            [$origin['event_id'],$session])->fetchColumn();
+        $openedKey=$opened ? (json_decode($opened,true,512,JSON_THROW_ON_ERROR)['taskflow_key']??'') : '';
+        $matchingBoard=$matchingBoard && ($openedKey==='' || $openedKey===$taskKey);
+        $task=$taskKey ? noticeQuery($db,'SELECT * FROM ai_task_flow_packets
+            WHERE dedupe_key=? AND archived_at IS NULL FOR UPDATE',[$taskKey])->fetch(PDO::FETCH_ASSOC) : null;
+    }
+    $matchingTask=false;
+    if ($task && $taskKey!==$case) {
+        $taskPacket=json_decode($task['packet_json'],true,512,JSON_THROW_ON_ERROR);
+        $existing=$taskPacket['awaiting_decision']??null;
+        $taskEvent=noticeQuery($db,"SELECT id,status,UNIX_TIMESTAMP(logged_at) AS epoch FROM ai_task_flow_events
+            WHERE dedupe_key=? AND status IS NOT NULL AND status<>'' ORDER BY id DESC LIMIT 1",[$taskKey])->fetch(PDO::FETCH_ASSOC);
+        $matchingTask=($source==='flow' || ($matchingBoard && $task['workspaceboard_session']===$session))
+            && $taskEvent && $taskEvent['status']==='blocked' && (int)$taskEvent['epoch']<=$sentAt;
+        if ($source==='flow' && $matchingTask) {
+            // A later blocked heartbeat stays in the same episode; a new block does not.
+            $prior=noticeQuery($db,"SELECT id FROM ai_task_flow_events WHERE dedupe_key=? AND id>?
+                AND status IS NOT NULL AND status NOT IN ('','blocked') LIMIT 1",[$taskKey,$origin['event_id']])->fetchColumn();
+            $matchingTask=(int)$taskEvent['id']>=(int)$origin['event_id'] && $prior===false;
+        }
+        if (($pending || $answered) && $matchingTask && $task['status']==='blocked') {
+            if ($pending) $taskPacket['awaiting_decision']=$marker;
+            else unset($taskPacket['awaiting_decision']);
+            $taskPacket['next_check_at']=$check;
+            noticeUpdateDecisionPacket($db,$taskKey,$taskPacket,$pending ? 'waiting_owner_decision' : 'waiting',$note);
+        } elseif (!$pending && $existing===$marker && $task['status']==='waiting_owner_decision') {
+            unset($taskPacket['awaiting_decision']);
+            $taskPacket['next_check_at']=$check;
+            noticeUpdateDecisionPacket($db,$taskKey,$taskPacket,'waiting',$note);
+        }
+    }
+    if (!$board) return;
+    $details=json_decode($board['details_json']?:'{}',true,512,JSON_THROW_ON_ERROR);
+    if (($pending || $answered) && $matchingBoard && ($source==='board' || $matchingTask)) {
+        if ($pending) $details['awaiting_decision']=$marker;
+        else unset($details['awaiting_decision']);
+        $details['decision_prior_blocker']=['text'=>$board['blocker_text'],'question'=>$board['owner_question'],
+            'escalation_persona'=>$board['escalation_persona']];
+    } elseif (!$pending && ($details['awaiting_decision']??null)===$marker && $board['work_state']==='waiting') {
+        unset($details['awaiting_decision']);
+    } else {
+        return;
+    }
+    noticeQuery($db,"UPDATE workspaceboard_session_work_state SET work_state='waiting',proof_marker=?,blocker_text='',
+        owner_question='',escalation_persona='',next_check_at=?,closed_at=NULL,details_json=? WHERE session_id=?",
+        [$note,$check,json_encode($details,JSON_THROW_ON_ERROR),$session]);
+    noticeQuery($db,"INSERT INTO workspaceboard_events (event,session_id,details_json) VALUES ('record_work_state',?,?)",
+        [$session,json_encode(['session_id'=>$session,'work_state'=>'waiting','taskflow_key'=>$board['taskflow_key'],
+            'title'=>$board['title'],'workspace_key'=>$board['workspace_key'],'owner_label'=>$board['owner_label'],
+            'output_channel'=>$board['output_channel'],'proof_marker'=>$note,'blocker_text'=>'','owner_question'=>'',
+            'escalation_persona'=>'','next_check_at'=>$check,'details'=>$details],JSON_THROW_ON_ERROR)]);
+}
+
 function noticeAuditRecord(PDO $db, array $data): array {
     $key=$data['case_key'];
     $outcome=$data['outcome'];
@@ -185,7 +280,7 @@ function noticeAuditRecord(PDO $db, array $data): array {
         throw new InvalidArgumentException('Unverified outcome');
     $db->beginTransaction();
     try {
-        $row=noticeQuery($db,'SELECT packet_json FROM ai_task_flow_packets WHERE dedupe_key=? AND archived_at IS NULL FOR UPDATE',[$key])->fetch(PDO::FETCH_ASSOC);
+        $row=noticeQuery($db,'SELECT status,packet_json FROM ai_task_flow_packets WHERE dedupe_key=? AND archived_at IS NULL FOR UPDATE',[$key])->fetch(PDO::FETCH_ASSOC);
         $packet=json_decode($row['packet_json']??'{}',true,512,JSON_THROW_ON_ERROR);
         $primary=$packet['decide_requests']['decision']??[];
         if (($primary['request_id']??null)!==$data['decision_request_id']
@@ -207,7 +302,23 @@ function noticeAuditRecord(PDO $db, array $data): array {
             'sent_at'=>$at,'recipient'=>$sent['recipient'],'sent_uid'=>(int)$sent['sent_uid'],'message_id'=>$sent['message_id'],
             'sent_handoff'=>(int)$data['sent_handoff'],'outcome'=>$outcome];
         $packet['blocked_decision_audit']=$record;
-        noticeQuery($db,'UPDATE ai_task_flow_packets SET packet_json=? WHERE dedupe_key=?',[json_encode($packet,JSON_THROW_ON_ERROR),$key]);
+        $validDelivery = is_string($at) && preg_match('/^\d{4}-\d{2}-\d{2}T[0-9:]+(?:Z|[+-]\d{2}:\d{2})$/D',$at)
+            && strtotime($at)!==false && (int)$sent['sent_uid']>0 && preg_match('/^<[^<>\s]+@[^<>\s]+>$/D',$sent['message_id']);
+        $pending=$outcome['state']==='pending';
+        $note = $pending ? 'Awaiting decision. Verified Sent (H'.$record['sent_handoff'].').' :
+            (in_array($outcome['state'],['answered','already_resolved'],true)
+                ? 'Decision received. The source owner must verify the reply and approval conditions before acting.'
+                : 'Decision '.$outcome['state'].'. The source owner must review the next step.');
+        if ($validDelivery && $pending && in_array($row['status'],['blocked','waiting','review_ready','captured','working'],true)) {
+            noticeUpdateDecisionPacket($db,$key,$packet,'waiting_owner_decision',$note);
+        } elseif (!$pending && $row['status']==='waiting_owner_decision') {
+            noticeUpdateDecisionPacket($db,$key,$packet,'waiting',$note);
+        } else {
+            noticeQuery($db,'UPDATE ai_task_flow_packets SET packet_json=? WHERE dedupe_key=?',[json_encode($packet,JSON_THROW_ON_ERROR),$key]);
+        }
+        if ($validDelivery && !in_array($row['status'],['closed_with_proof','no_action_closed','completed'],true)) {
+            noticeLinkDecisionWait($db,$key,$record,$note);
+        }
         if (($old['outcome']['state']??null)!==$outcome['state'] || ($old['decision_request_id']??null)!==$primary['request_id']) {
             // Keep the recipient-bound link in the canonical packet only.
             unset($record['decision_link']);
@@ -231,7 +342,7 @@ function noticeMain(array $argv): void {
     } elseif (in_array($action, ['enroll-current','preview-current'], true)) {
         echo json_encode(noticeEnrollCurrent($db, $action === 'preview-current'), JSON_THROW_ON_ERROR), PHP_EOL;
     } elseif ($action === 'audit-list') {
-        echo json_encode(noticeAuditList($db), JSON_THROW_ON_ERROR), PHP_EOL;
+        echo json_encode(noticeAuditList($db, $argv[2] ?? null), JSON_THROW_ON_ERROR), PHP_EOL;
     } elseif ($action === 'audit-record') {
         echo json_encode(noticeAuditRecord($db, json_decode(stream_get_contents(STDIN), true, 512, JSON_THROW_ON_ERROR)), JSON_THROW_ON_ERROR), PHP_EOL;
     } elseif ($action === 'received') {
