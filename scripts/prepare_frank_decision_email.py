@@ -11,7 +11,9 @@ import subprocess
 from urllib.parse import urlsplit
 from uuid import UUID
 
-ROOT = Path(__file__).resolve().parents[1]
+SOURCE_ROOT = Path(__file__).resolve().parents[1]
+# The scheduler also installs a copy of this script without the Decide environment.
+ROOT = SOURCE_ROOT if (SOURCE_ROOT / "scripts/decide.py").is_file() else Path("/Users/werkstatt/ai_workspace")
 
 
 def verified_page(task_key, record, kind, state, check):
