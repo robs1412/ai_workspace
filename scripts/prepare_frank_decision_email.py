@@ -11,6 +11,8 @@ import subprocess
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from creator_decision_brief import brief_block
+
 SOURCE_ROOT = Path(__file__).resolve().parents[1]
 # The scheduler also installs a copy of this script without the Decide environment.
 ROOT = SOURCE_ROOT if (SOURCE_ROOT / "scripts/decide.py").is_file() else Path("/Users/werkstatt/ai_workspace")
@@ -49,8 +51,13 @@ def render_email(task_key, packet, state, check):
     if set(packet["decide_requests"]) != {"decision"}:
         raise ValueError("Prepare a single Decide page with an Already resolved choice before drafting")
     link, _, local = verified_page(task_key, packet["decide_requests"]["decision"], "decision", state, check)
-    manifest = local["manifest"]
-    choices = json.loads(base64.urlsafe_b64decode(manifest + "=" * (-len(manifest) % 4)))["answers"]["choices"]
+    encoded = local["manifest"]
+    manifest = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
+    if packet.get("creator_decision_brief") is not None:
+        brief = packet["creator_decision_brief"]
+        if manifest.get("title") != brief["title"].strip() or brief_block(brief) not in manifest.get("blocks", []):
+            raise ValueError("The signed page does not contain the dated decision brief")
+    choices = manifest["answers"]["choices"]
     if not any(choice["value"] == "already_resolved" and choice["label"] == "Already resolved" for choice in choices):
         raise ValueError("Decide page is missing the Already resolved choice")
     subject_context = packet["email_context"].strip()
@@ -79,6 +86,8 @@ $q->execute([$argv[1]]);echo $q->fetchColumn();"""
                               env={**os.environ, "HITL_STATE": str(state)})
         return json.loads(proc.stdout)
 
+    if packet.get("creator_decision_brief") is None:
+        raise ValueError("Prepare a dated, plain-language decision brief before sending")
     print(render_email(key, packet, state, check))
 
 
