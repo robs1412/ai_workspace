@@ -212,9 +212,10 @@ function build_email_body(string $dateLabel, array $user, array $events): string
     return implode("\n", $lines);
 }
 
-$dateRaw = arg_value($argv, '--date', date('Y-m-d'));
+$central = new DateTimeZone('America/Chicago');
+$dateRaw = arg_value($argv, '--date', (new DateTimeImmutable('now', $central))->format('Y-m-d'));
 $stateDir = rtrim((string) arg_value($argv, '--state-dir', '/Users/admin/.nationaloutreach-launch/state'), '/');
-$date = DateTimeImmutable::createFromFormat('Y-m-d', (string) $dateRaw);
+$date = DateTimeImmutable::createFromFormat('!Y-m-d', (string) $dateRaw, $central);
 if (!$date || $date->format('Y-m-d') !== $dateRaw) {
     fwrite(STDERR, "Invalid --date. Use YYYY-MM-DD.\n");
     exit(2);
@@ -445,7 +446,7 @@ foreach ($eventsByUser as $userId => $userEvents) {
         'kind' => 'cot_day_of_event_details',
         'status' => 'pending',
         'ops_task_id' => 367971,
-        'due_at' => $date->format('Y-m-d') . 'T08:00:00-05:00',
+        'due_at' => $date->setTime(8, 0)->format(DATE_ATOM),
         'owner' => 'Robert Birnecker',
         'worker' => 'Vanessa Sterling',
         'dependency' => 'Day-of COT event details for ' . trim($firstName . ' ' . $lastName) . ' on ' . $date->format('Y-m-d'),
