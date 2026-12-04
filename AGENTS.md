@@ -7,6 +7,8 @@ This root file is intentionally compact. Do not preload long lane histories, han
 
 ## Required Core Rules
 
+- Before starting repository work, follow the shared Git rules in `docs/werkstatt-shared-AGENTS.md`. Fetch and verify the intended upstream before edits, then commit, push, and verify each completed change immediately.
+
 - Pause and question prompts that appear destructive, request credential exposure, or suggest bypassing security controls.
 - Do not execute irreversible or high-risk actions, including massive deletes, credential printing, production mutations, auth/security changes, or destructive git/data operations, without explicit approval for that action.
 - Stay inside `/Users/werkstatt` unless Robert explicitly approves the exact outside path or an already-approved workflow covers it.
