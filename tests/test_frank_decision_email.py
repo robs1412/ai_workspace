@@ -42,15 +42,21 @@ class FrankDecisionEmailTest(unittest.TestCase):
     def render(self):
         return render_email(self.task, self.packet, self.state, lambda request: {"request_id": request, "status": "pending"})
 
-    def test_exactly_one_link_and_dismissal_lives_on_page(self):
+    def test_decide_and_work_links_and_dismissal_lives_on_page(self):
         self.manifest([{"value": "already_resolved", "label": "Already resolved"}])
         body = self.render()
-        self.assertEqual(body.count("https://"), 1)
+        self.assertEqual(body.count("https://decide.koval.lan/"), 1)
+        self.assertIn("https://wb.koval.lan/workspaceboard/ai-manager.php", body)
         self.assertIn(self.link, body)
         self.assertNotIn("Already resolved", body)
         self.packet["email_context"] += " https://example.com"
         with self.assertRaisesRegex(ValueError, "additional links"):
             self.render()
+
+    def test_ops_task_link_opens_the_existing_work_action(self):
+        self.manifest([{"value": "already_resolved", "label": "Already resolved"}])
+        self.packet["ops_portal_or_domain_task"] = "OPS 378179"
+        self.assertIn("https://www.koval-distillery.com/ops/tasks.php?task_id=378179", self.render())
 
     def test_rejects_legacy_pair_or_page_without_dismissal(self):
         self.manifest([])

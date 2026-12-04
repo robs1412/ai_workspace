@@ -63,7 +63,12 @@ def render_email(task_key, packet, state, check):
     subject_context = packet["email_context"].strip()
     if not subject_context or re.search(r"https?://|www\.", subject_context, re.IGNORECASE):
         raise ValueError("Use a short explanation with no additional links")
-    return f"Hi Robert,\n\n{subject_context}\n\nReview in Decide: {link}\n\nBest,\n\nFrank"
+    task_ref = str(packet.get("ops_portal_or_domain_task") or packet.get("source_ref") or "")
+    match = re.fullmatch(r"\s*OPS[\s#-]+(\d+)\s*", task_ref, re.IGNORECASE)
+    work_link = (f"https://www.koval-distillery.com/ops/tasks.php?task_id={match.group(1)}"
+                 if match else "https://wb.koval.lan/workspaceboard/ai-manager.php")
+    work_label = "Work in AI Manager (open the OPS task)" if match else "Work in AI Manager"
+    return f"Hi Robert,\n\n{subject_context}\n\nReview in Decide: {link}\n{work_label}: {work_link}\n\nBest,\n\nFrank"
 
 
 def main():
