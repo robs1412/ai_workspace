@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import shared_task_flow
+from p25_live import filter_wakes
 
 
 DEFAULT_RECORDER = Path("/Users/werkstatt/ai_workspace/scripts/task_flow_mysql_recorder.php")
@@ -777,6 +778,8 @@ def route_due_items_to_worker(recorder: Path, state_dir: Path, items: list[dict]
             if is_owner_reply_daily_item(item):
                 advanced_existing.append(record_owner_reply_daily_next_check(recorder, item))
     pending = [item for item in route_candidates if reminder_key(item) not in seen_handoffs]
+    eligible = set(filter_wakes([item["dedupe_key"] for item in pending], state_dir, "due_worker", dry_run))
+    pending = [item for item in pending if item["dedupe_key"] in eligible]
     if not pending:
         return {"ok": True, "routed": False, "reason": "all_due_items_already_handed_off", "items": [], "advanced_existing": advanced_existing}
 
@@ -1572,7 +1575,8 @@ def poll_blocked_notices(helper, dry_run=False):
                               capture_output=True, text=True, timeout=35).stdout
 
     batch = json.loads(run_helper("preview" if dry_run else "poll"))
-    pending = batch["pending"]
+    pending = filter_wakes(batch["pending"], DEFAULT_STATE, "frank_intake", dry_run)
+    batch["pending"] = pending
     if dry_run or not pending:
         return batch
     if not batch["manager"]:
