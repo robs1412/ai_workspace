@@ -138,7 +138,6 @@ function noticePoll(PDO $db, bool $preview): array {
               AND JSON_VALUE(r.proof_json,'$.notice_event_id')=n.id
               AND JSON_VALUE(r.proof_json,'$.email_obligation')='open'
               AND LENGTH(TRIM(JSON_VALUE(r.proof_json,'$.recovery_owner')))>0
-              AND r.created_at > NOW() - INTERVAL 1 DAY
               AND CONVERT_TZ(STR_TO_DATE(LEFT(JSON_VALUE(r.proof_json,'$.next_check_at'),19),'%Y-%m-%dT%H:%i:%s'),
                   RIGHT(JSON_VALUE(r.proof_json,'$.next_check_at'),6),'+00:00') > UTC_TIMESTAMP())
           AND NOT EXISTS (SELECT 1 FROM ai_task_flow_events d WHERE d.dedupe_key=n.dedupe_key
@@ -146,12 +145,15 @@ function noticePoll(PDO $db, bool $preview): array {
           AND NOT EXISTS (SELECT 1 FROM ai_task_flow_events a WHERE a.dedupe_key=n.dedupe_key
             AND a.event='blocked_notice_dispatch_attempted' AND a.logged_at > NOW() - INTERVAL 2 HOUR)
         ORDER BY n.id LIMIT 12", [NOTICE_PROJECT,NOTICE_PROJECT,NOTICE_PROJECT])->fetchAll(PDO::FETCH_COLUMN);
+    $recentDispatch = $pending && (bool)noticeQuery($db, "SELECT 1 FROM ai_task_flow_events
+        WHERE event='blocked_notice_dispatch_attempted' AND logged_at > NOW() - INTERVAL 1 HOUR
+        LIMIT 1")->fetchColumn();
     // Match Workspaceboard's canonical AI Task Manager role, including a replacement session.
     $managers = noticeQuery($db, "SELECT session_id FROM workspaceboard_sessions
         WHERE workspace_key='ai' AND runtime_status='live'
           AND (LOWER(TRIM(title))='ai workspace task manager' OR LOWER(TRIM(display_name))='task manager')
         LIMIT 2")->fetchAll(PDO::FETCH_COLUMN);
-    return ['cursors'=>$next,'opened'=>array_keys($opened),'pending'=>$pending,
+    return ['cursors'=>$next,'opened'=>array_keys($opened),'pending'=>$pending,'recent_dispatch'=>$recentDispatch,
         'manager'=>count($managers) === 1 ? $managers[0] : null];
 }
 

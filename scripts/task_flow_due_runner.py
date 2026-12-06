@@ -1577,9 +1577,17 @@ def poll_blocked_notices(helper, dry_run=False):
     batch = json.loads(run_helper("preview" if dry_run else "poll"))
     pending = filter_wakes(batch["pending"], DEFAULT_STATE, "frank_intake", dry_run)
     batch["pending"] = pending
+    # Keep polling sources on schedule, but collect small groups between manager wakes.
+    if pending and len(pending) < 12 and batch["recent_dispatch"]:
+        batch["dispatch_deferred"] = True
+        return batch
     if dry_run or not pending:
         return batch
-    if not batch["manager"]:
+    base = os.environ.get("WORKSPACEBOARD_URL", DEFAULT_WORKSPACEBOARD_URL).rstrip("/")
+    with urllib.request.urlopen(f"{base}/api/status", timeout=20) as response:
+        status = json.load(response)
+    manager = status.get("task_manager_session") or {}
+    if not (status.get("ok") and manager.get("terminal_available") and manager.get("id")):
         raise RuntimeError("Blocked email cases queued pending a live Task Manager")
     # Persist before posting. A timeout or a prompt left in the composer does
     # not prove delivery and must not select these same cases on the next poll.
@@ -1621,13 +1629,13 @@ def poll_blocked_notices(helper, dry_run=False):
         "Immediately after recording Sent, run python3 scripts/blocked_decision_audit.py --case NOTICE_KEY. "
         "Verify Awaiting decision on the exact Task Flow occurrence and worker, with a dated next check. "
         "If the original block or assignment has already changed, preserve the newer state. "
-        "Keep the underlying approval open. "
+        "Keep the underlying approval open. After recording an owned wait and its next check, end the turn. "
+        "The scheduler handles follow-up. Do not sleep or poll in the worker turn. "
         "An internal routing receipt or draft leaves the email obligation open."
     )
-    base = os.environ.get("WORKSPACEBOARD_URL", DEFAULT_WORKSPACEBOARD_URL).rstrip("/")
     try:
         reply = post_json(f"{base}/api/session-message", {
-            "session_id": batch["manager"], "message": message, "wait_ms": 4000,
+            "session_id": manager["id"], "message": message, "wait_ms": 4000,
         })
     except RuntimeError as error:
         # Log only the HTTP status, since the response may include terminal text.
