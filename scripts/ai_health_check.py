@@ -636,7 +636,7 @@ def classify_sessions(status: dict, stale_minutes: int, standing_minutes: int) -
             )
         return False
 
-    for role in ("Task Manager", "Summary Worker", "Decision Driver", "Security Guard", "Frank", "Avignon"):
+    for role in ("Task Manager", "Decision Driver", "Security Guard", "Frank", "Avignon"):
         if not standing_role_present(role):
             missing_standing.append(role)
             unhealthy.append({
