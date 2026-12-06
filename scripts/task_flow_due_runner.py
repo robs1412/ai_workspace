@@ -213,12 +213,20 @@ def previous_due_cursor(path: Path) -> dict | None:
     return None
 
 
+def is_retired_p14_item(item: dict) -> bool:
+    key = str(item.get("dedupe_key") or "")
+    return (key == "ai-project-p14-queue-decisions-20261109"
+            or key.startswith(("p14-intake-dispatch-", "p14-notice-"))
+            or key == "taskflow-ops-ai-worker-pickup-388243"
+            or key.startswith("taskflow-ops-ai-worker-pickup-388243-"))
+
+
 def fair_worker_page(head: list[dict], page: list[dict], activated_at: str) -> tuple[list[dict], list[dict]]:
     """Only route new internal work beyond the legacy notification window."""
     head_keys = {row["dedupe_key"] for row in head}
     fresh, historical = [], []
     for row in page:
-        if row["dedupe_key"] in head_keys:
+        if is_retired_p14_item(row) or row["dedupe_key"] in head_keys:
             continue
         if row["due_or_trigger"][:19] <= activated_at:
             historical.append({"key": row["dedupe_key"], "due": row["due_or_trigger"],
@@ -907,6 +915,7 @@ def route_due_items_to_worker(recorder: Path, state_dir: Path, items: list[dict]
 def route_unscheduled_items_to_worker(recorder: Path, board_recorder: Path, state_dir: Path, limit: int, guard: FanoutGuard, dry_run: bool = False) -> dict:
     report = load_task_flow_report(board_recorder, limit, "queue")
     items = report.get("items") if isinstance(report.get("items"), list) else []
+    items = [row for row in items if isinstance(row, dict) and not is_retired_p14_item(row)]
     candidates = [item for item in items if isinstance(item, dict) and item.get("scheduler_route_candidate")]
     violations = [item for item in items if isinstance(item, dict) and item.get("scheduler_violation")]
     if not candidates:
@@ -1569,104 +1578,10 @@ def main() -> int:
         return run_cycle(args)
 
 
-def poll_blocked_notices(helper, dry_run=False):
-    def run_helper(*args):
-        return subprocess.run([resolve_php(), str(helper), *args], check=True,
-                              capture_output=True, text=True, timeout=35).stdout
-
-    batch = json.loads(run_helper("preview" if dry_run else "poll"))
-    pending = filter_wakes(batch["pending"], DEFAULT_STATE, "frank_intake", dry_run)
-    batch["pending"] = pending
-    # Keep polling sources on schedule, but collect small groups between manager wakes.
-    if pending and len(pending) < 12 and batch["recent_dispatch"]:
-        batch["dispatch_deferred"] = True
-        return batch
-    if dry_run or not pending:
-        return batch
-    base = os.environ.get("WORKSPACEBOARD_URL", DEFAULT_WORKSPACEBOARD_URL).rstrip("/")
-    with urllib.request.urlopen(f"{base}/api/status", timeout=20) as response:
-        status = json.load(response)
-    manager = status.get("task_manager_session") or {}
-    if not (status.get("ok") and manager.get("terminal_available") and manager.get("id")):
-        raise RuntimeError("Blocked email cases queued pending a live Task Manager")
-    # Persist before posting. A timeout or a prompt left in the composer does
-    # not prove delivery and must not select these same cases on the next poll.
-    run_helper("attempted", *pending)
-    dispatch_id = os.urandom(8).hex()
-    message = (
-        f"P14 intake dispatch {dispatch_id} for OPS 388243.\n"
-        "Review these durable case keys: "
-        + ", ".join(pending)
-        + ". Look up each blocked_notice_opened event and its exact source event. Establish who gave "
-        "the task from its original instruction or authenticated creator record. Resolve proxy-created OPS tasks back to the human who assigned the work. Never infer the recipient "
-        "from its title. First use source evidence and existing authority to resolve the block yourself. "
-        "If that succeeds, record the outcome and no-send proof. Recover or reroute dead workers internally. "
-        "Reconcile duplicate board and Task Flow cases and prior Sent before sending. "
-        "When source and internal recovery fail and a human answer is still needed, send a decision email within the verified authorization on the P14 project. "
-        "Prepare a short email to the verified requester alone with what is stuck, who owns recovery, "
-        "and exactly one direct, current, creator-specific Decide link. Put every choice, including "
-        "Already resolved, on that page. Write a human-readable title and question, exact occurrence dates "
-        "from the source, what we verified, what the owner should include in the answer, and what happens "
-        "next. Put source references after the explanation. Save creator_decision_brief on the packet and "
-        "use scripts/creator_decision_brief.py to build the signed page. Never use a send or due date as "
-        "the occurrence date. For unsent legacy pairs, prepare one replacement page, verify "
-        "each prior request is unused, and retire the superseded pages before sending. Keep already-sent "
-        "links valid for existing recipients and reconcile their responses on the original cases. "
-        "Verify scope, recipient and link at send time. "
-        "Use the original task context even if it has since recovered, and say what changed. "
-        "Read the current creator decision authorization on the P14 project before acting. "
-        "Apply the latest verified owner instruction, including any approval that supersedes the historical pilot. "
-        "Hold unresolved ownership, restricted content and unapproved sends with a dated follow-up in DB. "
-        "Input 8825 directs a decision email to the creator for a genuine block. If an earlier request "
-        "already went to that creator with the current link, reuse its receipt. A source-verified false "
-        "block with no decision can be recorded as no_action_closed under case key plus '-no-send', "
-        "with proof fields case_key, email_obligation='not_applicable_no_action' and no_send_reason. "
-        "A notice does not authorize action on the underlying task. After a permitted send verify actual "
-        "Sent and record a closed_with_proof handoff per case, entry_uuid equal to its case key plus '-sent' and "
-        "task_flow_dedupe_key ai-project-p14-queue-decisions-20261109, with proof fields recipient, "
-        "sent_uid, message_id, sent_at (ISO timestamp from verified Sent), decision_request_id, decision_host and decision_url_sha256 (hash the exact verified link in "
-        "Sent; keep its private path out of handoffs). For duplicate cases cite the same verified email. "
-        "Immediately after recording Sent, run python3 scripts/blocked_decision_audit.py --case NOTICE_KEY. "
-        "Verify Awaiting decision on the exact Task Flow occurrence and worker, with a dated next check. "
-        "If the original block or assignment has already changed, preserve the newer state. "
-        "Keep the underlying approval open. After recording an owned wait and its next check, end the turn. "
-        "The scheduler handles follow-up. Do not sleep or poll in the worker turn. "
-        "An internal routing receipt or draft leaves the email obligation open."
-    )
-    try:
-        reply = post_json(f"{base}/api/session-message", {
-            "session_id": manager["id"], "message": message, "wait_ms": 4000,
-        })
-    except RuntimeError as error:
-        # Log only the HTTP status, since the response may include terminal text.
-        cause = error.__cause__
-        status = cause.code if isinstance(cause, urllib.error.HTTPError) else "invalid_response"
-        print(f"P14 intake dispatch {dispatch_id}: Workspaceboard {status}", file=sys.stderr)
-        raise
-    delivery = reply.get("prompt_delivery") or {}
-    if delivery.get("ok") is not True or delivery.get("delivered") is not True:
-        print(f"P14 intake dispatch {dispatch_id}: prompt receipt unverified", file=sys.stderr)
-        raise RuntimeError("Blocked email cases queued pending confirmed worker receipt")
-    run_helper("received", *pending)
-    return batch
-
-
 def run_cycle(args) -> int:
     recorder = Path(args.recorder)
     board_recorder = Path(args.workspaceboard_recorder)
     state_dir = Path(args.state_dir)
-    try:
-        poll_blocked_notices(Path(__file__).with_name("blocked_notice_poll.php"), args.dry_run)
-    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
-        # Failure in blocker routing must not stop scheduled work. The DB retains the cases for retry.
-        print(f"Blocked email intake failed ({type(error).__name__})", file=sys.stderr)
-    if not args.dry_run:
-        audit = Path(__file__).with_name("blocked_decision_audit.py")
-        if audit.is_file():
-            try:
-                subprocess.run([sys.executable, str(audit)], check=True, capture_output=True, timeout=48)
-            except (OSError, subprocess.SubprocessError) as error:
-                print(f"Blocked decision audit failed ({type(error).__name__})", file=sys.stderr)
     guard = FanoutGuard(
         state_dir,
         max_sessions_per_run=args.max_new_worker_sessions,
@@ -1677,7 +1592,7 @@ def run_cycle(args) -> int:
     )
     state_path = state_dir / "task-flow-due-runner-last.json"
     due = load_due(recorder, args.limit)
-    items = due["items"]
+    items = [row for row in due["items"] if isinstance(row, dict) and not is_retired_p14_item(row)]
     extra, held = [], []
     page = {}
     # An existing installation stays on its original route until the release records its cutover.
