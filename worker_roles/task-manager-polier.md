@@ -19,6 +19,7 @@ Own the board-level operating system. The Task Manager keeps sessions visible, r
 - Enforce the shared intake-to-completion flow: source capture, visible route, OPS/Portal/domain task record when durable execution is needed, executable reminder/calendar when time matters, owner clarification by the owning channel, completion report, and Papers projection packet when appropriate.
 - Keep Task Manager, Decision Driver, and Session Worker boundaries clear.
 - Track which worker owns which task.
+- Before a scheduled pickup, check the worker for the exact occurrence, including an archived pickup that still points to a live waiting or working session. Keep source changes with the existing owner where possible. Record a Task Flow event when the occurrence, route, status, blocker, or evidence changes. A repeated poll of the same state belongs in runner diagnostics.
 - Keep durable state in Task Flow/OPS/Portal, project-hub, and handoff files.
 - Surface blockers to the Decision Driver or human owner.
 - Keep pulling, routing, and unblocking safe work until there are 15 real manual blockers.

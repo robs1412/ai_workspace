@@ -273,92 +273,122 @@ function task_flow_record(PDO $pdo, array $payload): void
         throw new RuntimeException('Failed to encode task-flow JSON.');
     }
 
-    $preserveExistingPacket = $event === 'reminder_due' || task_flow_should_preserve_existing_packet($pdo, $dedupeKey, $packet, $event);
-    if ($preserveExistingPacket) {
-        $payload['task_flow_guard'] = [
-            ...($payload['task_flow_guard'] ?? []),
-            'preserved_existing_packet' => true,
-            'reason' => $event === 'reminder_due' ? 'reminder_is_an_observation' : 'weaker_monitor_event_cannot_overwrite_closeout_or_blocker',
-            'requested_status' => task_flow_string($packet, 'status') ?: 'captured',
-        ];
-        $detailsJson = json_encode($payload, JSON_UNESCAPED_SLASHES);
-        if ($detailsJson === false) {
-            throw new RuntimeException('Failed to encode task-flow JSON.');
-        }
-    }
-
-    if (!$preserveExistingPacket) {
-        $stmt = $pdo->prepare(
-            'INSERT INTO ' . TASK_FLOW_DB . '.' . TASK_FLOW_PACKETS . ' (
-                dedupe_key, source_ref, intake_channel, requester, owner_lane,
-                responsible_worker_or_persona, workspaceboard_session,
-                ops_portal_or_domain_task, status, due_or_trigger,
-                scheduled_action, calendar_event, clarification_email,
-                completion_or_blocker_email, source_links, approval_gates,
-                verification_readback, papers_projection, next_update, packet_json
-            ) VALUES (
-                :dedupe_key, :source_ref, :intake_channel, :requester, :owner_lane,
-                :responsible_worker_or_persona, :workspaceboard_session,
-                :ops_portal_or_domain_task, :status, :due_or_trigger,
-                :scheduled_action, :calendar_event, :clarification_email,
-                :completion_or_blocker_email, :source_links, :approval_gates,
-                :verification_readback, :papers_projection, :next_update, :packet_json
-            )
-            ON DUPLICATE KEY UPDATE
-                source_ref = VALUES(source_ref),
-                intake_channel = VALUES(intake_channel),
-                requester = VALUES(requester),
-                owner_lane = VALUES(owner_lane),
-                responsible_worker_or_persona = VALUES(responsible_worker_or_persona),
-                workspaceboard_session = VALUES(workspaceboard_session),
-                ops_portal_or_domain_task = VALUES(ops_portal_or_domain_task),
-                status = VALUES(status),
-                due_or_trigger = VALUES(due_or_trigger),
-                scheduled_action = VALUES(scheduled_action),
-                calendar_event = VALUES(calendar_event),
-                clarification_email = VALUES(clarification_email),
-                completion_or_blocker_email = VALUES(completion_or_blocker_email),
-                source_links = VALUES(source_links),
-                approval_gates = VALUES(approval_gates),
-                verification_readback = VALUES(verification_readback),
-                papers_projection = VALUES(papers_projection),
-                next_update = VALUES(next_update),
-                packet_json = VALUES(packet_json)'
+    $pdo->beginTransaction();
+    try {
+        $packetLock = $pdo->prepare(
+            'SELECT packet_json FROM ' . TASK_FLOW_DB . '.' . TASK_FLOW_PACKETS . ' WHERE dedupe_key = ? FOR UPDATE'
         );
-        $stmt->execute([
-            ':dedupe_key' => $dedupeKey,
-            ':source_ref' => task_flow_string($packet, 'source_ref'),
-            ':intake_channel' => task_flow_string($packet, 'intake_channel'),
-            ':requester' => task_flow_string($packet, 'requester'),
-            ':owner_lane' => task_flow_string($packet, 'owner_lane'),
-            ':responsible_worker_or_persona' => task_flow_string($packet, 'responsible_worker_or_persona'),
-            ':workspaceboard_session' => task_flow_string($packet, 'workspaceboard_session'),
-            ':ops_portal_or_domain_task' => task_flow_string($packet, 'ops_portal_or_domain_task'),
-            ':status' => task_flow_string($packet, 'status') ?: 'captured',
-            ':due_or_trigger' => task_flow_string($packet, 'due_or_trigger'),
-            ':scheduled_action' => task_flow_string($packet, 'scheduled_action'),
-            ':calendar_event' => task_flow_string($packet, 'calendar_event'),
-            ':clarification_email' => task_flow_string($packet, 'clarification_email'),
-            ':completion_or_blocker_email' => task_flow_string($packet, 'completion_or_blocker_email'),
-            ':source_links' => task_flow_string($packet, 'source_links'),
-            ':approval_gates' => task_flow_string($packet, 'approval_gates'),
-            ':verification_readback' => task_flow_string($packet, 'verification_readback'),
-            ':papers_projection' => task_flow_string($packet, 'papers_projection'),
-            ':next_update' => task_flow_string($packet, 'next_update'),
-            ':packet_json' => $packetJson,
-        ]);
-    }
+        $packetLock->execute([$dedupeKey]);
+        $currentPacketJson = $packetLock->fetchColumn();
+        $preserveExistingPacket = $event === 'reminder_due' || task_flow_should_preserve_existing_packet($pdo, $dedupeKey, $packet, $event);
+        if ($preserveExistingPacket) {
+            $payload['task_flow_guard'] = [
+                ...($payload['task_flow_guard'] ?? []),
+                'preserved_existing_packet' => true,
+                'reason' => $event === 'reminder_due' ? 'reminder_is_an_observation' : 'weaker_monitor_event_cannot_overwrite_closeout_or_blocker',
+                'requested_status' => task_flow_string($packet, 'status') ?: 'captured',
+            ];
+            $detailsJson = json_encode($payload, JSON_UNESCAPED_SLASHES);
+            if ($detailsJson === false) {
+                throw new RuntimeException('Failed to encode task-flow JSON.');
+            }
+        }
 
-    $eventStmt = $pdo->prepare(
-        'INSERT INTO ' . TASK_FLOW_DB . '.' . TASK_FLOW_EVENTS . ' (event, dedupe_key, status, details_json)
-         VALUES (:event, :dedupe_key, :status, :details_json)'
-    );
-    $eventStmt->execute([
-        ':event' => $event,
-        ':dedupe_key' => $dedupeKey,
-        ':status' => task_flow_string($packet, 'status') ?: 'captured',
-        ':details_json' => $detailsJson,
-    ]);
+        // A recurring reminder can carry its own occurrence even with an identical payload.
+        if ($event !== 'reminder_due' && ($preserveExistingPacket || $currentPacketJson === $packetJson)) {
+            $latest = $pdo->prepare(
+                'SELECT event, status, details_json FROM ' . TASK_FLOW_DB . '.' . TASK_FLOW_EVENTS . '
+                 WHERE dedupe_key = ? ORDER BY id DESC LIMIT 1 FOR UPDATE'
+            );
+            $latest->execute([$dedupeKey]);
+            $previous = $latest->fetch(PDO::FETCH_ASSOC);
+            if ($previous !== false && $previous['event'] === $event
+                && $previous['status'] === (task_flow_string($packet, 'status') ?: 'captured')
+                && $previous['details_json'] === $detailsJson) {
+                $pdo->commit();
+                return;
+            }
+        }
+
+        if (!$preserveExistingPacket) {
+            $stmt = $pdo->prepare(
+                'INSERT INTO ' . TASK_FLOW_DB . '.' . TASK_FLOW_PACKETS . ' (
+                    dedupe_key, source_ref, intake_channel, requester, owner_lane,
+                    responsible_worker_or_persona, workspaceboard_session,
+                    ops_portal_or_domain_task, status, due_or_trigger,
+                    scheduled_action, calendar_event, clarification_email,
+                    completion_or_blocker_email, source_links, approval_gates,
+                    verification_readback, papers_projection, next_update, packet_json
+                ) VALUES (
+                    :dedupe_key, :source_ref, :intake_channel, :requester, :owner_lane,
+                    :responsible_worker_or_persona, :workspaceboard_session,
+                    :ops_portal_or_domain_task, :status, :due_or_trigger,
+                    :scheduled_action, :calendar_event, :clarification_email,
+                    :completion_or_blocker_email, :source_links, :approval_gates,
+                    :verification_readback, :papers_projection, :next_update, :packet_json
+                )
+                ON DUPLICATE KEY UPDATE
+                    source_ref = VALUES(source_ref),
+                    intake_channel = VALUES(intake_channel),
+                    requester = VALUES(requester),
+                    owner_lane = VALUES(owner_lane),
+                    responsible_worker_or_persona = VALUES(responsible_worker_or_persona),
+                    workspaceboard_session = VALUES(workspaceboard_session),
+                    ops_portal_or_domain_task = VALUES(ops_portal_or_domain_task),
+                    status = VALUES(status),
+                    due_or_trigger = VALUES(due_or_trigger),
+                    scheduled_action = VALUES(scheduled_action),
+                    calendar_event = VALUES(calendar_event),
+                    clarification_email = VALUES(clarification_email),
+                    completion_or_blocker_email = VALUES(completion_or_blocker_email),
+                    source_links = VALUES(source_links),
+                    approval_gates = VALUES(approval_gates),
+                    verification_readback = VALUES(verification_readback),
+                    papers_projection = VALUES(papers_projection),
+                    next_update = VALUES(next_update),
+                    packet_json = VALUES(packet_json)'
+            );
+            $stmt->execute([
+                ':dedupe_key' => $dedupeKey,
+                ':source_ref' => task_flow_string($packet, 'source_ref'),
+                ':intake_channel' => task_flow_string($packet, 'intake_channel'),
+                ':requester' => task_flow_string($packet, 'requester'),
+                ':owner_lane' => task_flow_string($packet, 'owner_lane'),
+                ':responsible_worker_or_persona' => task_flow_string($packet, 'responsible_worker_or_persona'),
+                ':workspaceboard_session' => task_flow_string($packet, 'workspaceboard_session'),
+                ':ops_portal_or_domain_task' => task_flow_string($packet, 'ops_portal_or_domain_task'),
+                ':status' => task_flow_string($packet, 'status') ?: 'captured',
+                ':due_or_trigger' => task_flow_string($packet, 'due_or_trigger'),
+                ':scheduled_action' => task_flow_string($packet, 'scheduled_action'),
+                ':calendar_event' => task_flow_string($packet, 'calendar_event'),
+                ':clarification_email' => task_flow_string($packet, 'clarification_email'),
+                ':completion_or_blocker_email' => task_flow_string($packet, 'completion_or_blocker_email'),
+                ':source_links' => task_flow_string($packet, 'source_links'),
+                ':approval_gates' => task_flow_string($packet, 'approval_gates'),
+                ':verification_readback' => task_flow_string($packet, 'verification_readback'),
+                ':papers_projection' => task_flow_string($packet, 'papers_projection'),
+                ':next_update' => task_flow_string($packet, 'next_update'),
+                ':packet_json' => $packetJson,
+            ]);
+        }
+
+        $eventStmt = $pdo->prepare(
+            'INSERT INTO ' . TASK_FLOW_DB . '.' . TASK_FLOW_EVENTS . ' (event, dedupe_key, status, details_json)
+             VALUES (:event, :dedupe_key, :status, :details_json)'
+        );
+        $eventStmt->execute([
+            ':event' => $event,
+            ':dedupe_key' => $dedupeKey,
+            ':status' => task_flow_string($packet, 'status') ?: 'captured',
+            ':details_json' => $detailsJson,
+        ]);
+        $pdo->commit();
+    } catch (Throwable $error) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        throw $error;
+    }
 }
 
 function task_flow_preserves_recovery_assessment(array $existing, array $incoming, string $event): bool
@@ -1396,6 +1426,22 @@ function task_flow_packet_severity(array $row, array $missing): string
     return 'open';
 }
 
+function task_flow_events_archive_table(PDO $pdo): ?string
+{
+    $history = $pdo->query("SELECT 1 FROM information_schema.TABLES
+        WHERE TABLE_SCHEMA = 'koval_crm' AND TABLE_NAME = 'ai_task_flow_events_history' AND TABLE_TYPE = 'VIEW'")->fetchColumn();
+    return $history ? TASK_FLOW_DB . '.ai_task_flow_events_archive' : null;
+}
+
+function task_flow_event_count(PDO $pdo, ?string $archiveTable): int
+{
+    $count = (int) $pdo->query('SELECT COUNT(*) FROM ' . TASK_FLOW_DB . '.' . TASK_FLOW_EVENTS)->fetchColumn();
+    if ($archiveTable !== null) {
+        $count += (int) $pdo->query('SELECT COUNT(*) FROM ' . $archiveTable)->fetchColumn();
+    }
+    return $count;
+}
+
 function task_flow_report(PDO $pdo, int $limit = 100, string $mode = 'active'): array
 {
     task_flow_install($pdo);
@@ -1404,7 +1450,8 @@ function task_flow_report(PDO $pdo, int $limit = 100, string $mode = 'active'): 
     $where = task_flow_report_where_clause($mode);
 
     $packets = (int) $pdo->query('SELECT COUNT(*) FROM ' . TASK_FLOW_DB . '.' . TASK_FLOW_PACKETS)->fetchColumn();
-    $events = (int) $pdo->query('SELECT COUNT(*) FROM ' . TASK_FLOW_DB . '.' . TASK_FLOW_EVENTS)->fetchColumn();
+    $archiveTable = task_flow_events_archive_table($pdo);
+    $events = task_flow_event_count($pdo, $archiveTable);
     $archivedPackets = (int) $pdo->query(
         'SELECT COUNT(*) FROM ' . TASK_FLOW_DB . '.' . TASK_FLOW_PACKETS . ' WHERE archived_at IS NOT NULL'
     )->fetchColumn();
@@ -1432,11 +1479,20 @@ function task_flow_report(PDO $pdo, int $limit = 100, string $mode = 'active'): 
          ORDER BY count DESC, owner_lane ASC'
     )->fetchAll(PDO::FETCH_ASSOC) ?: [];
 
+    // Keep each correlated lookup on the physical table's dedupe_key index.
+    $activeTable = TASK_FLOW_DB . '.' . TASK_FLOW_EVENTS;
+    $count = "(SELECT COUNT(*) FROM $activeTable e WHERE e.dedupe_key = p.dedupe_key)";
+    $latestAt = "(SELECT MAX(e.logged_at) FROM $activeTable e WHERE e.dedupe_key = p.dedupe_key)";
+    $latestEvent = "(SELECT e.event FROM $activeTable e WHERE e.dedupe_key = p.dedupe_key ORDER BY e.logged_at DESC, e.id DESC LIMIT 1)";
+    if ($archiveTable !== null) {
+        $count .= " + (SELECT COUNT(*) FROM $archiveTable e WHERE e.dedupe_key = p.dedupe_key)";
+        $archiveAt = "(SELECT MAX(e.logged_at) FROM $archiveTable e WHERE e.dedupe_key = p.dedupe_key)";
+        $archiveEvent = "(SELECT e.event FROM $archiveTable e WHERE e.dedupe_key = p.dedupe_key ORDER BY e.logged_at DESC, e.id DESC LIMIT 1)";
+        $latestEvent = "CASE WHEN $latestAt IS NULL OR $archiveAt > $latestAt THEN $archiveEvent ELSE $latestEvent END";
+        $latestAt = "COALESCE(GREATEST($latestAt, $archiveAt), $latestAt, $archiveAt)";
+    }
     $stmt = $pdo->prepare(
-        'SELECT p.*,
-            (SELECT COUNT(*) FROM ' . TASK_FLOW_DB . '.' . TASK_FLOW_EVENTS . ' e WHERE e.dedupe_key = p.dedupe_key) AS event_count,
-            (SELECT MAX(e.logged_at) FROM ' . TASK_FLOW_DB . '.' . TASK_FLOW_EVENTS . ' e WHERE e.dedupe_key = p.dedupe_key) AS latest_event_at,
-            (SELECT e.event FROM ' . TASK_FLOW_DB . '.' . TASK_FLOW_EVENTS . ' e WHERE e.dedupe_key = p.dedupe_key ORDER BY e.logged_at DESC, e.id DESC LIMIT 1) AS latest_event
+        "SELECT p.*, $count AS event_count, $latestAt AS latest_event_at, $latestEvent AS latest_event" . '
          FROM ' . TASK_FLOW_DB . '.' . TASK_FLOW_PACKETS . ' p
          ' . $where . '
          ORDER BY p.updated_at DESC
@@ -2134,7 +2190,7 @@ try {
     if ($command === 'status') {
         task_flow_install($pdo);
         $packets = (int) $pdo->query('SELECT COUNT(*) FROM ' . TASK_FLOW_DB . '.' . TASK_FLOW_PACKETS)->fetchColumn();
-        $events = (int) $pdo->query('SELECT COUNT(*) FROM ' . TASK_FLOW_DB . '.' . TASK_FLOW_EVENTS)->fetchColumn();
+        $events = task_flow_event_count($pdo, task_flow_events_archive_table($pdo));
         echo json_encode(['ok' => true, 'database' => TASK_FLOW_DB, 'packets' => $packets, 'events' => $events], JSON_UNESCAPED_SLASHES) . PHP_EOL;
         exit(0);
     }

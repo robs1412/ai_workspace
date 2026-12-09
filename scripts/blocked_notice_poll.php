@@ -7,6 +7,16 @@ const BOARD_STATES = "event IN ('record_work_state','closed_unfinished_work_stat
 const BOARD_STATE = "CASE WHEN event='closed_unfinished_work_state_reconcile' THEN 'blocked' WHEN event='superseded_ops_worker_dispatch' THEN 'closed_with_proof' ELSE JSON_UNQUOTE(JSON_EXTRACT(details_json,'$.work_state')) END";
 
 function noticeQuery(PDO $db, string $sql, array $params = []): PDOStatement {
+    if (str_starts_with(ltrim($sql), 'SELECT') && str_contains($sql, 'ai_task_flow_events')
+        && $db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql') {
+        static $historyByConnection;
+        $historyByConnection ??= new WeakMap();
+        $historyByConnection[$db] ??= (bool) $db->query("SELECT 1 FROM information_schema.TABLES
+            WHERE TABLE_SCHEMA = 'koval_crm' AND TABLE_NAME = 'ai_task_flow_events_history' AND TABLE_TYPE = 'VIEW'")->fetchColumn();
+        if ($historyByConnection[$db]) {
+            $sql = str_replace('ai_task_flow_events', 'koval_crm.ai_task_flow_events_history', $sql);
+        }
+    }
     $stmt = $db->prepare($sql);
     $stmt->execute($params);
     return $stmt;
