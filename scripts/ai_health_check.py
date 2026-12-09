@@ -4940,6 +4940,35 @@ def maybe_restart_sessions(args: argparse.Namespace, classification: dict, state
     return {"status": "cooldown", "session_id": "", "reason": "all restart candidates were handled recently"}
 
 
+def database_growth_check(log_dir: Path) -> list[dict]:
+    """Keep eight daily allocation samples outside the database."""
+    path = log_dir / "database-growth.json"
+    history = load_state(path)
+    today = time.strftime("%Y-%m-%d")
+    if today not in history:
+        try:
+            result = subprocess.run(["php", str(Path(__file__).with_name("database_storage_snapshot.php"))],
+                                    capture_output=True, text=True, timeout=15, check=True)
+            sizes = {key: int(value) for key, value in json.loads(result.stdout).items()}
+            if not sizes:
+                raise ValueError("empty database size snapshot")
+        except (OSError, ValueError, subprocess.SubprocessError, AttributeError):
+            return [{"id": "database-storage", "reason": "Database allocation sample unavailable"}]
+        history[today] = sizes
+        history = {day: history[day] for day in sorted(history)[-8:]}
+        atomic_write_json(path, history)
+    dates = sorted(history)
+    if len(dates) < 2:
+        return []
+    issues = []
+    for table, size in history[today].items():
+        daily = size - history[dates[-2]].get(table, 0)
+        week = size - history[dates[0]].get(table, 0)
+        if daily >= 128 * 1024**2 or week >= 256 * 1024**2:
+            issues.append({"id": "database-storage", "reason": f"{table} grew {daily // 1024**2} MiB since {dates[-2]} and {week // 1024**2} MiB since {dates[0]}"})
+    return issues
+
+
 def build_report(args: argparse.Namespace) -> dict:
     status = fetch_json(args.status_url, args.timeout)
     classification = classify_sessions(status, args.stale_minutes, args.standing_attention_minutes)
@@ -5071,6 +5100,8 @@ def build_report(args: argparse.Namespace) -> dict:
         task_flow_truth_drift = task_flow_truth_drift_check(args)
         recursive_proposals = recursive_proposal_status_check(args)
         claude_planner_proof = claude_planner_proof_check(args)
+    if not args.dry_run:
+        management_health["issues"].extend(database_growth_check(Path(args.log_dir)))
     state["last_check"] = iso_now()
     state["last_nudge"] = nudge
     state["last_session_restart"] = session_restart

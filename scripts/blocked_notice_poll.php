@@ -15,9 +15,16 @@ function noticeQuery(PDO $db, string $sql, array $params = []): PDOStatement {
             WHERE TABLE_SCHEMA = 'koval_crm' AND TABLE_NAME = 'ai_task_flow_events_history' AND TABLE_TYPE = 'VIEW'")->fetchColumn();
         if ($historyByConnection[$db]) {
             $sql = str_replace('ai_task_flow_events', 'koval_crm.ai_task_flow_events_history', $sql);
+            $previous = $db->getAttribute(PDO::ATTR_EMULATE_PREPARES);
+            $db->setAttribute(PDO::ATTR_EMULATE_PREPARES, true);
+            try {
+                $stmt = $db->prepare($sql);
+            } finally {
+                $db->setAttribute(PDO::ATTR_EMULATE_PREPARES, $previous);
+            }
         }
     }
-    $stmt = $db->prepare($sql);
+    $stmt ??= $db->prepare($sql);
     $stmt->execute($params);
     return $stmt;
 }
