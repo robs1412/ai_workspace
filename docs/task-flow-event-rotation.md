@@ -19,3 +19,11 @@ The live table starts at ID 3,786,874. The archive contains 2,786,860 rows throu
 MariaDB 10.6 can materialize the full union when it receives a native prepared parameter for a history key. In production, EXPLAIN on one such lookup estimated a full scan of both branches. The same lookup with the connection's safely quoted parameter pushed the predicate into each branch and used `idx_dedupe_key`. Use the Workspaceboard history statement helper for those reads. For joins against history, apply the event predicate to both sides of the join.
 
 AI Health keeps eight daily metadata snapshots on disk. It flags a table that grows by 128 MiB between samples or 256 MiB over the sampled window. These are estimated data and index sizes. Physical file allocation and disk returned after maintenance require filesystem or privileged tablespace readback.
+
+## Archived evidence pilot
+
+The first 160 archived event payloads have verified references in `koval_crm.ai_task_flow_event_payload_refs`. The local object is under the private Task Flow evidence directory. The independent copy is in the office AI backup server's `backups/task-flow-evidence` directory, together with the recovery manifest. The object filename is its compressed SHA-256 followed by `.gz`. The manifest filename is its SHA-256 followed by `.manifest.json`.
+
+For a restore, look up the event ID in the reference table. Retrieve the named object using the approved backup service account and verify the compressed file's SHA-256 against `object_sha256`. Decompress it and extract exactly `byte_length` bytes starting at the zero-based `byte_offset`. Verify that slice against `payload_sha256` before decoding the JSON. The separately backed-up manifest lists the same event IDs, offsets, lengths and hashes if the reference table needs reconstruction.
+
+The December 9 pilot recovered all 220,999 source bytes from a 15,990-byte object. The object SHA-256 is `e9af14ea4d6eb05b8ee4e13ec9be793ed2f0a24e0e5cbda5443d3f4f66343edf`. The manifest SHA-256 is `0258c8af41a30f5567df6c549e8a397184f9ee29387ceafd855923922d1e3329`. Both files were downloaded again for verification. The original archive remains the application read source. Broader migration requires reader integration, access and recovery verification, and measurements on representative newer evidence.
