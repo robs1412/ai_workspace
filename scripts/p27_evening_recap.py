@@ -4,6 +4,7 @@
 import argparse
 import json
 import subprocess
+import tempfile
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -212,15 +213,38 @@ def recap(day, plans, sources, plan_supplied):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--date", type=date.fromisoformat, default=datetime.now(CENTRAL).date())
-    parser.add_argument(
+    plan_input = parser.add_mutually_exclusive_group()
+    plan_input.add_argument(
         "--plan", type=Path,
         help='Optional day-specific JSON list, e.g. [{"user_id":1351,"account_id":123,'
              '"kind":"visit","source":"chat","label":"14:00 local"}]. Account is optional.',
     )
+    plan_input.add_argument("--plan-dir", type=Path, help="Look for YYYY-MM-DD.json in this directory.")
+    parser.add_argument("--output-dir", type=Path, help="Save the recap privately as YYYY-MM-DD.txt.")
     args = parser.parse_args()
     try:
-        plans = load_plans(args.plan)
-        print(recap(args.date, plans, read_sources(args.date, plans), args.plan is not None))
+        path = args.plan
+        if args.plan_dir:
+            daily_plan = args.plan_dir / f"{args.date}.json"
+            if daily_plan.is_file():
+                path = daily_plan
+        plans = load_plans(path)
+        report = recap(args.date, plans, read_sources(args.date, plans), path is not None)
+        if args.output_dir:
+            target = args.output_dir / f"{args.date}.txt"
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=args.output_dir, delete=False,
+            ) as staged:
+                staging_path = Path(staged.name)
+                try:
+                    staged.write(report + "\n")
+                    staged.close()
+                    staging_path.replace(target)
+                finally:
+                    staging_path.unlink(missing_ok=True)
+            print(f"Saved recap for {args.date}")
+        else:
+            print(report)
     except (subprocess.SubprocessError, OSError, ValueError) as exc:
         if isinstance(exc, subprocess.CalledProcessError):
             parser.exit(1, f"Could not read OPS/CRM sources (PHP exit {exc.returncode}).\n")
