@@ -3,6 +3,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -13,6 +14,34 @@ import task_flow_due_runner as runner
 
 
 class DueReleaseTests(unittest.TestCase):
+    def test_recovery_separates_live_blockers_and_skipped_due_work(self):
+        blocked = {"session_id": "b", "work_state": {"blocker_text": "Missing receipt"}}
+        future = {"session_id": "f", "work_state": {"blocker_text": "Waiting",
+                  "next_check_at": "2099-01-01T00:00:00Z"}}
+        live = {"session_id": "w", "status": "working", "runtime_status": "live"}
+        board = {"managed_sessions": [live, blocked, future], "blocked_sessions": [blocked, future]}
+        items = [{"dedupe_key": key, "due_or_trigger": "2026-12-17 08:00:00",
+                  "workspaceboard_session": key} for key in ("b", "f", "w", "closed", "p14-old")]
+        handoff = {"items": [{"items": [row["dedupe_key"] for row in items],
+                              "reason": "existing_worker_requires_followthrough:old"}]}
+        queues = runner.recovery_candidates(board, items, handoff, time.time())
+        self.assertEqual(list(queues["decision_driver_session"]), ["b"])
+        self.assertEqual(list(queues["task_manager_session"]), ["closed"])
+
+    def test_unverified_monitor_delivery_is_not_repeated_or_counted_as_success(self):
+        board = {"managed_sessions": [], "blocked_sessions": [
+            {"session_id": "b", "work_state": {"blocker_text": "Missing receipt"}}],
+            "decision_driver_session": {"session_id": "driver", "runtime_status": "live",
+                                        "terminal_available": True}}
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(
+                runner.urllib.request, "urlopen") as fetch, mock.patch.object(
+                runner, "post_json", side_effect=TimeoutError) as send:
+            fetch.return_value.__enter__.return_value.read.return_value = json.dumps(board)
+            result = runner.recover_skipped_work(Path(temp), [], {})
+            self.assertFalse(result["decision_driver_session"]["verified_delivery"])
+            runner.recover_skipped_work(Path(temp), [], {})
+            send.assert_called_once()
+
     def test_catchup_is_internal_and_historical_work_has_an_owner(self):
         def row(key, day):
             return dict(dedupe_key=key, due_or_trigger=f'2026-11-{day} 10:00:00',

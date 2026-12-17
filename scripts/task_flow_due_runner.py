@@ -1474,6 +1474,100 @@ def write_runner_state(path: Path, summary: dict) -> None:
             temporary.unlink(missing_ok=True)
 
 
+def recovery_candidates(board, due_items, handoff, now):
+    """Review only skipped occurrences and current blockers. Never replay an action."""
+    sessions = {row["session_id"]: row for row in board["managed_sessions"]}
+    blocked = {}
+    follow_up = {}
+    for session in board["blocked_sessions"]:
+        state = session.get("work_state") or {}
+        key = state.get("taskflow_key") or ""
+        if key.lower().startswith("p14-") or is_retired_p14_item({"dedupe_key": key}):
+            continue
+        if not state.get("blocker_text") or session.get("constant_on") or state.get("closed_at"):
+            continue
+        check = state.get("next_check_at")
+        if check and datetime.fromisoformat(check).timestamp() > now:
+            continue
+        sid = session["session_id"]
+        blocked[sid] = check or ""
+    by_key = {item["dedupe_key"]: item for item in due_items}
+    for result in handoff.get("items", []):
+        reason = result.get("reason", "")
+        if not reason.startswith(("existing_worker_requires_followthrough:", "overload_mode:")):
+            continue
+        for key in result["items"]:
+            item = by_key.get(key)
+            if not item or not all(c.isalnum() or c in "-_.:" for c in key) or key.startswith("p14-") or is_retired_p14_item(item):
+                continue
+            sid = item.get("workspaceboard_session")
+            session = sessions.get(sid, {})
+            if sid in blocked or (session.get("status") == "working" and session.get("runtime_status") == "live"):
+                continue
+            check = (session.get("work_state") or {}).get("next_check_at")
+            if check and datetime.fromisoformat(check).timestamp() > now:
+                continue
+            follow_up[key] = item["due_or_trigger"]
+    return {"decision_driver_session": blocked, "task_manager_session": follow_up}
+
+
+def recover_skipped_work(state_dir, due_items, handoff):
+    # Run under the due poll lock. Reserve each attempt before a potentially
+    # ambiguous network response. Never turn delivery into business completion.
+    path = state_dir / "task-flow-recovery.json"
+    now = int(time.time())
+    ledger = json.loads(path.read_text()) if path.exists() else {}
+    ledger = {key: value for key, value in ledger.items() if value["until"] > now}
+    api = os.environ.get("WORKSPACEBOARD_URL", DEFAULT_WORKSPACEBOARD_URL).rstrip("/")
+    with urllib.request.urlopen(api + "/api/status", timeout=15) as response:
+        board = json.load(response)
+    queues = recovery_candidates(board, due_items, handoff, now)
+    report = {}
+    for role, cases in queues.items():
+        monitor = board.get(role) or {}
+        target = monitor.get("session_id")
+        pending = [key for key in cases if key not in ledger]
+        result = {"observed": len(cases), "pending": len(pending), "target": target}
+        report[role] = result
+        if not pending or role in ledger:
+            continue
+        if not target or not monitor.get("terminal_available") or monitor.get("runtime_status") != "live":
+            result["error"] = "standing_monitor_unavailable"
+            continue
+        # Prefer recent missed checks, rotating unchanged cases via the ledger.
+        selected = sorted(pending, key=cases.get, reverse=True)[:3]
+        kind = "blocked session IDs" if role == "decision_driver_session" else "due Task Flow keys"
+        message = (
+            f"Internal follow-up for {kind} (identifiers only): {json.dumps(selected)}. "
+            "Check current source, owner, existing worker, handoffs, decisions and Sent. "
+            "Use the existing thread for active work. Reconcile stale session links and recover "
+            "missed checks within existing authority. Record verified completion or exact open "
+            "dependency, named owner and dated next check per case in Task Flow and Workspaceboard. "
+            "For a genuine unresolved human question follow the case-specific decision rules, "
+            "including prior delivery and recipient verification. Record actual delivery or its blocker. "
+            "No new authority for business actions, external sends, repeat workers or P14. "
+            "Do not close on dispatch. Verify the resulting records."
+        )
+        result["selected"] = selected
+        ledger[role] = {"until": now + 900}
+        for key in selected:
+            ledger[key] = {"until": now + 1800, "target": target, "delivery": "unconfirmed"}
+        write_runner_state(path, ledger)
+        try:
+            response = post_json(api + "/api/session-message", {
+                "session_id": target, "message": message, "wait_ms": 1500,
+            }, timeout=30)
+            confirmed = (response.get("prompt_delivery") or {}).get("ok") is True
+        except (RuntimeError, OSError, ValueError):
+            confirmed = False
+        result["verified_delivery"] = confirmed
+        if confirmed:
+            for key in selected:
+                ledger[key].update(until=now + 21600, delivery="verified")
+            write_runner_state(path, ledger)
+    return report
+
+
 def run_automation_watchdog(script: Path, dry_run: bool = False) -> dict:
     if not script.exists():
         return {"ok": False, "reason": "watchdog_script_missing", "path": str(script)}
@@ -1668,8 +1762,20 @@ def run_cycle(args) -> int:
     if args.run_watchdog:
         watchdog = run_automation_watchdog(Path(args.watchdog), dry_run=args.dry_run)
 
+    recovery = {}
+    if args.route_worker and not args.dry_run and state_dir == DEFAULT_STATE:
+        try:
+            reviewable = reminder_items + extra
+            if page:
+                reviewable = [item for item in reviewable
+                              if item["due_or_trigger"] > policy["activated_at_central"]]
+            recovery = recover_skipped_work(state_dir, reviewable, worker_handoff)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            recovery = {"error": type(error).__name__}
+
     summary = {
         "ok": True,
+        "recovery": recovery,
         "checked_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "due_count": len(items),
         "next_due_cursor": page.get("next_cursor"),
