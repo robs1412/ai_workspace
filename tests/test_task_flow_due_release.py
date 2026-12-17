@@ -14,6 +14,17 @@ import task_flow_due_runner as runner
 
 
 class DueReleaseTests(unittest.TestCase):
+    def test_timeout_retries_the_same_page_without_advancing_cursor(self):
+        cursor = {"due": "2026-11-16 11:04:18", "key": "case"}
+        with mock.patch.object(runner.subprocess, "run", side_effect=[
+            subprocess.TimeoutExpired("due-page", 20),
+            mock.Mock(stdout='{"ok":true,"items":[],"next_cursor":null}'),
+        ]) as read:
+            runner.load_due_page(Path("recorder"), 100, cursor)
+            first, retry = read.call_args_list
+            self.assertEqual(first.args, retry.args)
+            self.assertEqual(retry.args[0][-2:], [cursor["due"], cursor["key"]])
+
     def test_recovery_requires_a_turn_after_the_exact_prompt(self):
         pending = "• Previous work\n› Review-123 follow up"
         self.assertFalse(runner.recovery_turn_started(pending, "Review-123"))

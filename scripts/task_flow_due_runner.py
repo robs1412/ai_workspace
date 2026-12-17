@@ -173,16 +173,17 @@ def resolve_php() -> str:
     return "php"
 
 
+def read_due_snapshot(command: list[str]) -> dict:
+    # Retry only the read. Replaying a whole poll could repeat a delivery.
+    try:
+        result = subprocess.run(command, check=True, text=True, capture_output=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        result = subprocess.run(command, check=True, text=True, capture_output=True, timeout=45)
+    return json.loads(result.stdout)
+
+
 def load_due(recorder: Path, limit: int) -> dict:
-    result = subprocess.run(
-        [resolve_php(), str(recorder), "due", str(limit)],
-        check=True,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        timeout=20,
-    )
-    payload = json.loads(result.stdout)
+    payload = read_due_snapshot([resolve_php(), str(recorder), "due", str(limit)])
     if not isinstance(payload, dict) or payload.get("ok") is not True:
         raise RuntimeError("task-flow due report did not return ok=true")
     return payload
@@ -192,8 +193,7 @@ def load_due_page(recorder: Path, limit: int, cursor: dict | None) -> dict:
     command = [resolve_php(), str(recorder), "due-page", str(limit)]
     if cursor:
         command.extend([cursor["due"], cursor["key"]])
-    result = subprocess.run(command, check=True, text=True, capture_output=True, timeout=20)
-    page = json.loads(result.stdout)
+    page = read_due_snapshot(command)
     if page.get("ok") is not True or "next_cursor" not in page:
         raise RuntimeError("Incomplete due-page report")
     return page
