@@ -14,6 +14,12 @@ import task_flow_due_runner as runner
 
 
 class DueReleaseTests(unittest.TestCase):
+    def test_recovery_requires_a_turn_after_the_exact_prompt(self):
+        pending = "• Previous work\n› Review-123 follow up"
+        self.assertFalse(runner.recovery_turn_started(pending, "Review-123"))
+        self.assertFalse(runner.recovery_turn_started(pending + "\n› other\n• Ran", "Review-123"))
+        self.assertTrue(runner.recovery_turn_started(pending + "\n• Working", "Review-123"))
+
     def test_recovery_separates_live_blockers_and_skipped_due_work(self):
         blocked = {"session_id": "b", "work_state": {"blocker_text": "Missing receipt"}}
         future = {"session_id": "f", "work_state": {"blocker_text": "Waiting",

@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from datetime import datetime, timedelta
@@ -1511,6 +1512,12 @@ def recovery_candidates(board, due_items, handoff, now):
     return {"decision_driver_session": blocked, "task_manager_session": follow_up}
 
 
+def recovery_turn_started(history, marker):
+    # A prompt in the composer has no subsequent assistant turn.
+    prompt = history.rsplit("› " + marker, 1)
+    return len(prompt) == 2 and "\n• " in prompt[1].split("\n› ", 1)[0]
+
+
 def recover_skipped_work(state_dir, due_items, handoff):
     # Run under the due poll lock. Reserve each attempt before a potentially
     # ambiguous network response. Never turn delivery into business completion.
@@ -1537,8 +1544,10 @@ def recover_skipped_work(state_dir, due_items, handoff):
         # Prefer recent missed checks, rotating unchanged cases via the ledger.
         selected = sorted(pending, key=cases.get, reverse=True)[:3]
         kind = "blocked session IDs" if role == "decision_driver_session" else "due Task Flow keys"
+        marker = "Review-" + uuid.uuid4().hex[:12]
+        result["marker"] = marker
         message = (
-            f"Internal follow-up for {kind} (identifiers only): {json.dumps(selected)}. "
+            f"{marker} Internal follow-up for {kind} (identifiers only): {json.dumps(selected)}. "
             "Check current source, owner, existing worker, handoffs, decisions and Sent. "
             "Use the existing thread for active work. Reconcile stale session links and recover "
             "missed checks within existing authority. Record verified completion or exact open "
@@ -1551,7 +1560,8 @@ def recover_skipped_work(state_dir, due_items, handoff):
         result["selected"] = selected
         ledger[role] = {"until": now + 900}
         for key in selected:
-            ledger[key] = {"until": now + 1800, "target": target, "delivery": "unconfirmed"}
+            ledger[key] = {"until": now + 1800, "target": target, "delivery": "unconfirmed",
+                           "marker": marker}
         write_runner_state(path, ledger)
         try:
             response = post_json(api + "/api/session-message", {
@@ -1560,6 +1570,14 @@ def recover_skipped_work(state_dir, due_items, handoff):
             confirmed = (response.get("prompt_delivery") or {}).get("ok") is True
         except (RuntimeError, OSError, ValueError):
             confirmed = False
+        if not confirmed:
+            try:
+                url = api + "/api/session-history?session_id=" + urllib.parse.quote(target, safe="")
+                with urllib.request.urlopen(url, timeout=15) as response:
+                    history = json.load(response).get("history") or ""
+                confirmed = recovery_turn_started(history, marker)
+            except (OSError, ValueError):
+                confirmed = False
         result["verified_delivery"] = confirmed
         if confirmed:
             for key in selected:
