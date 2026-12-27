@@ -17,13 +17,14 @@ import ssl
 import subprocess
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email import message_from_bytes
 from email.header import decode_header, make_header
 from email.message import EmailMessage, Message
 from email.utils import formataddr, formatdate, make_msgid, parseaddr, parsedate_to_datetime
 from pathlib import Path
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 try:
     import shared_task_flow
@@ -45,6 +46,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 SCHEDULED_ACTIONS_RECORDER = Path("/Users/werkstatt/ai_workspace/scripts/scheduled_actions_mysql_recorder.php")
 DEFAULT_MITCH_REPORT_SCRIPT = SCRIPT_DIR / "build_mitch_weekly_report.php"
 LEGACY_MITCH_REPORT_SCRIPT = Path("/Users/werkstatt/ai_workspace/nationaloutreach/scripts/build_mitch_weekly_report.php")
+COT_REMINDER_ACTION = re.compile(r"vanessa-open-cot-shifts-48h-(\d{4}-\d{2}-\d{2})-0800")
+CHICAGO = ZoneInfo("America/Chicago")
 
 
 ALLOWED_FROM = {
@@ -2145,6 +2148,8 @@ def mark_scheduled_action_sent(
     action_id: str,
     message_id: str,
     sent_draft: str,
+    *,
+    no_send_reason: str = "",
 ) -> bool:
     if not action_id:
         return False
@@ -2173,6 +2178,13 @@ def mark_scheduled_action_sent(
                 "verification_readback": verification_readback or row.get("verification_readback") or "",
                 "next_update": "sent" if message_id else row.get("next_update") or "",
             }
+            if no_send_reason:
+                row.update(
+                    status="resolved_no_send",
+                    sent_at="",
+                    verification_readback=no_send_reason,
+                    next_update="No reminder sent.",
+                )
             changed = True
         updated_rows.append(row)
     if not changed:
@@ -2184,12 +2196,33 @@ def mark_scheduled_action_sent(
         {
             "logged_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "action_id": action_id,
-            "status": "completed",
+            "status": "resolved_no_send" if no_send_reason else "completed",
             "draft": sent_draft,
             "message_id": message_id,
         },
     )
     return True
+
+
+def render_current_cot_reminder(send_date: datetime) -> dict | None:
+    script = SCRIPT_DIR / "sync_vanessa_open_shift_reminder.php"
+    if not script.is_file():
+        script = SCRIPT_DIR.parent / "nationaloutreach" / "scripts" / script.name
+    proc = subprocess.run(
+        ["php", str(script), "--date", send_date.date().isoformat(), "--render-only"],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=25,
+    )
+    rendered = json.loads(proc.stdout)
+    if rendered is not None and (
+        not isinstance(rendered, dict)
+        or any(not isinstance(rendered.get(key), str) or not rendered[key].strip()
+               for key in ("subject", "body", "html_body"))
+    ):
+        raise ValueError("Invalid live COT reminder rendering")
+    return rendered
 
 
 def failed_send_task_packet(failure: dict) -> dict:
@@ -2304,6 +2337,33 @@ def send_approved(creds: dict[str, str], state_dir: Path, default_from: str) -> 
                 )
                 mark_scheduled_action_sent(state_dir, "nationaloutreach", action_id, "", "")
                 continue
+            cot_reminder = COT_REMINDER_ACTION.fullmatch(action_id)
+            if cot_reminder:
+                send_at = datetime.strptime(cot_reminder[1], "%Y-%m-%d").replace(
+                    hour=8, tzinfo=CHICAGO
+                ) - timedelta(days=2)
+                if datetime.now(CHICAGO) < send_at:
+                    continue
+                try:
+                    rendered = render_current_cot_reminder(send_at)
+                except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                    append_jsonl(
+                        state_dir / "scheduled-actions-log.jsonl",
+                        {"logged_at": datetime.now(timezone.utc).isoformat(), "action_id": action_id,
+                         "status": "ops_readback_failed", "error_type": type(exc).__name__},
+                    )
+                    continue
+                if rendered is None:
+                    if mark_scheduled_action_sent(
+                        state_dir, "nationaloutreach", action_id, "", "",
+                        no_send_reason="Live OPS readback found no open Outreach coverage.",
+                    ):
+                        draft_path.unlink(missing_ok=True)
+                    continue
+                payload = read_json(draft_path, {})
+                for field in ("subject", "body", "html_body"):
+                    payload[field] = rendered[field]
+                write_json(draft_path, payload)
             try:
                 result = send_one(creds, draft_path, sent_dir, failed_dir, default_from)
                 sent.append(result)

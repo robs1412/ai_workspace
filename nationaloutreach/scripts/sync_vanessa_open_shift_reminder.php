@@ -217,16 +217,18 @@ function open_tracktime_shift_rows(string $from, string $to, array $groupIds): a
     return $openRows;
 }
 
-$dateRaw = arg_value($argv, '--date', date('Y-m-d'));
+$chicago = new DateTimeZone('America/Chicago');
+$dateRaw = arg_value($argv, '--date', (new DateTimeImmutable('now', $chicago))->format('Y-m-d'));
 $stateDir = rtrim((string) arg_value($argv, '--state-dir', '/Users/admin/.nationaloutreach-launch/state'), '/');
-$date = DateTimeImmutable::createFromFormat('Y-m-d', (string) $dateRaw);
+$date = DateTimeImmutable::createFromFormat('!Y-m-d', (string) $dateRaw, $chicago);
+$renderOnly = in_array('--render-only', $argv, true);
 if (!$date || $date->format('Y-m-d') !== $dateRaw) {
     fwrite(STDERR, "Invalid --date. Use YYYY-MM-DD.\n");
     exit(2);
 }
 $targetDate = $date->modify('+2 days');
 $stateDir = $stateDir !== '' ? $stateDir : '/Users/admin/.nationaloutreach-launch/state';
-if (!is_dir($stateDir)) {
+if (!$renderOnly && !is_dir($stateDir)) {
     mkdir($stateDir, 0700, true);
 }
 
@@ -236,19 +238,42 @@ $stmt = $pdo->prepare(
        FROM event_bookings
       WHERE event_category = 'Outreach'
         AND event_date = ?
+        AND UPPER(event_name) NOT LIKE 'CANCELED -%'
+        AND UPPER(event_name) NOT LIKE 'CANCELLED -%'
       ORDER BY COALESCE(NULLIF(start_time, ''), '23:59:59') ASC, event_name ASC, id ASC"
 );
 $stmt->execute([$targetDate->format('Y-m-d')]);
 $events = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
 $eventIds = array_map(static fn(array $row): int => (int) $row['id'], $events);
-$shiftLinksByEvent = $eventIds ? fetch_event_booking_shift_links($eventIds, false) : [];
+$shiftLinksByEvent = [];
+if ($eventIds !== []) {
+    $placeholders = implode(',', array_fill(0, count($eventIds), '?'));
+    $stmt = $pdo->prepare(
+        "SELECT l.event_booking_id, s.id AS shift_id, s.deleted
+           FROM event_booking_shift_links l
+           LEFT JOIN " . TRACKTIME_DB_NAME . ".shifts s ON s.id = l.shift_id
+          WHERE l.event_booking_id IN ($placeholders)"
+    );
+    $stmt->execute($eventIds);
+    $links = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    $assignments = fetch_tracktime_shift_assignments(array_filter(array_column($links, 'shift_id')));
+    foreach ($links as $link) {
+        $link['deleted'] = $link['shift_id'] === null ? 1 : $link['deleted'];
+        $link['assigned_count'] = count($assignments[(int) $link['shift_id']] ?? []);
+        $shiftLinksByEvent[(int) $link['event_booking_id']][] = $link;
+    }
+}
 
 $openRows = [];
 foreach ($events as $event) {
     $eventId = (int) $event['id'];
-    $summary = summarize_event_shift_links($shiftLinksByEvent[$eventId] ?? []);
+    $links = $shiftLinksByEvent[$eventId] ?? [];
+    $summary = summarize_event_shift_links($links);
     $totalShifts = (int) ($summary['total_shifts'] ?? 0);
     $assignedShifts = (int) ($summary['assigned_shifts'] ?? 0);
+    if ($totalShifts === 0 && $links !== []) {
+        continue;
+    }
     if ($totalShifts > 0 && $assignedShifts >= $totalShifts) {
         continue;
     }
@@ -268,7 +293,7 @@ foreach ($events as $event) {
 }
 
 $scheduledPath = $stateDir . '/scheduled-actions.jsonl';
-$scheduledRows = load_jsonl_rows($scheduledPath);
+$scheduledRows = $renderOnly ? [] : load_jsonl_rows($scheduledPath);
 $existingRefs = [];
 foreach ($scheduledRows as $row) {
     $sourceRef = (string) ($row['source_ref'] ?? $row['id'] ?? '');
@@ -276,7 +301,7 @@ foreach ($scheduledRows as $row) {
         $existingRefs[normalize_ref($sourceRef)] = true;
     }
 }
-foreach (load_jsonl_rows($stateDir . '/sent-log.jsonl') as $row) {
+foreach (($renderOnly ? [] : load_jsonl_rows($stateDir . '/sent-log.jsonl')) as $row) {
     $taskPacket = is_array($row['task_packet'] ?? null) ? $row['task_packet'] : [];
     $sourceRef = (string) ($taskPacket['source_ref'] ?? $row['source_ref'] ?? '');
     if ($sourceRef !== '') {
@@ -290,6 +315,10 @@ $skipped = 0;
 $rowsForDbSync = [];
 
 if ($openRows === []) {
+    if ($renderOnly) {
+        echo "null\n";
+        exit;
+    }
     $skipped = 1;
 } elseif (!isset($existingRefs[normalize_ref($sourceRef)])) {
     $targetLabel = $targetDate->format('l, F j');
@@ -328,6 +357,15 @@ if ($openRows === []) {
     }
     $plain = array_merge($plain, ['', 'Best,', '', 'Vanessa', '', 'Vanessa Sterling', '', 'Outreach Coordinator', 'KOVAL Distillery', '4241 N Ravenswood Ave', 'Chicago, IL 60613', '312 878 7988', 'http://www.koval-distillery.com', '', 'X | Instagram | Facebook']);
 
+    if ($renderOnly) {
+        echo json_encode([
+            'subject' => $subject,
+            'body' => implode("\n", $plain),
+            'html_body' => $html,
+        ], JSON_THROW_ON_ERROR) . "\n";
+        exit;
+    }
+
     $emailPayload = [
         'from' => 'vanessa.sterling@kovaldistillery.com',
         'from_name' => 'Vanessa Sterling',
@@ -365,7 +403,7 @@ if ($openRows === []) {
         'kind' => 'cot_open_shift_48h_reminder',
         'status' => 'pending',
         'ops_task_id' => 370309,
-        'due_at' => $date->format('Y-m-d') . 'T08:00:00-05:00',
+        'due_at' => $date->setTime(8, 0)->format(DATE_ATOM),
         'owner' => 'Robert Birnecker',
         'worker' => 'Vanessa Sterling',
         'dependency' => '48-hour open/unassigned COT shift reminder for ' . $targetDate->format('Y-m-d'),
