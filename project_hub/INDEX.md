@@ -59,6 +59,8 @@ Last Updated: 2026-08-30 CDT (Machine: Macmini.lan)
 
 ## Open
 
+- [MailManager shared KOVAL sign-in](issues/2026-12-31-mailmanager-shared-login.md) · AI-INC-20261231-MAILMANAGER-SSO-01
+
 - **2026-08-18 SATLA Reconciliation Ledger**
   - Master ID: `AI-INC-20260818-SATLA-RECONCILIATION-LEDGER-01`
   - Detail log: `project_hub/issues/2026-08-18-satla-reconciliation-ledger.md`
