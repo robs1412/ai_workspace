@@ -43,3 +43,13 @@ The local app is running 0.30.0 with the updater locked. ThoughtAtlas now runs 1
 OPS 98cf6a0 is deployed. Hosted consent assets and origin checks passed. Personal task creation still needs an authenticated browser check. MailManager 0.32.0 (2312205) saves verified session and note links, separates Local AI controls, adds reviewable conversation context and Follow-ups, previews saved mail during refresh and supports scanned XLSX reports in Quick Look. All 134 tests passed. The four application manifests are compatible.
 
 The local service still runs 0.31.1. Use the authenticated updater for 0.32.0. Quick Look rendered a synthetic Excel report. Chrome tests reproduce and correct an empty blocked-avatar gutter in a LinkedIn-style card. Verify the specific Power BI attachment and LinkedIn email in the signed-in mailbox.
+
+## Phase 3 release candidate
+
+MailManager 316789a (0.33.0) and OPS 5a78aca are pushed to main. The suite now requires the matching OPS revision. App lock can optionally protect a browser-specific KOVAL grant between unlocks. Recovery checks hosted identity and keeps the original expiry. Disconnect removes saved access. Account identity and expiry checks remain mandatory.
+
+Sync links now and optional five-minute sync use hashed source references for up to 100 loaded messages and reminders. Updated OPS checks up to 500 recent matching descriptions, limited to the actor and owner. Quick Add warns about prior tasks. New Workspaceboard sessions use a reference in the title to identify an existing live owned session. Existing titles and edited source fields may prevent a match. Task completion can resolve explicitly linked follow-ups. No tasks or messages were sent for tests.
+
+The app also includes local category corrections, a briefing, mailbox writing preferences, IMAP Message-ID lookup and fixes for hidden preheaders, photo layouts and clipped calendar labels. Private mail and comparison captures were excluded from Git.
+
+Verification included 110 Node tests, 32 Python tests, OPS PHP checks, a local login redirect, consent asset comparison, suite compatibility and update preflight. The local service last reported 0.32.0. Pending explicit production pull approval for OPS 5a78aca and a normal authenticated MailManager update. Verify signed-in sync across Macs before closing live acceptance. Disable link sync and the remember option in Settings if needed.
