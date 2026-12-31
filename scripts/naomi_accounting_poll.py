@@ -15,6 +15,7 @@ from urllib.parse import urlencode
 import publish_ai_cloud_google_doc as drive
 import naomi_document_sorter as sorter
 import naomi_po_intake as po
+import distributor_shipment_intake
 import naomi_bid_checker as bid_checker
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -196,6 +197,12 @@ def run_locked(progress):
     progress['stage'] = 'mailbox_archive'
     archived = archive_pending() if mail_ok else {'ok':False,'changed':0}
     status={'ok':email_paused or (mail_ok and archived['ok']),'last_success':now.isoformat() if (email_paused or (mail_ok and archived['ok'])) else saved.get('last_success'),'last_drive_success':now.isoformat(),'last_mail_success':now.isoformat() if mail_ok else mail_checkpoint,'last_attempt':now.isoformat(),'drive_ok':True,'mailbox_ok':mail_ok,'email_paused':email_paused,'mailbox_error':None if (mail_ok or email_paused) else 'mailbox_capture_failed','interval_seconds':300,'gmail_sources':len(manifest['messages']),'drive_sources':sum(r['kind']=='drive' for r in rows),'new_sources':len(fresh),'task_flow_key':packet_key if fresh else None,'drop_completed':dropped['completed'],'archive_ok':archived['ok'],'mailbox_mutations':archived['changed']}
+    # Robert's shipment review is independent of Naomi's accounting mailbox.
+    if not control.get('distributor_shipment_review_paused', False):
+        try:
+            status['shipment_reviews'] = distributor_shipment_intake.poll(STATE, now, apply=True)
+        except Exception as error:
+            status['shipment_reviews'] = {'ok': False, 'error': type(error).__name__}
     atomic_json(STATE/'poll-status.json',status)
     try:
         status['bid_checker']=bid_checker.run(status)
