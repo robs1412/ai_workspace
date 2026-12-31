@@ -31,3 +31,9 @@ Disable the affected add-ons under Settings. Any production rollback requires ow
 ## Follow-ups
 
 Apply the update after unlocking the local app. Verify personal task creation and a new Workspaceboard draft from a signed-in profile. Confirm the notification table fix against the reported LinkedIn email.
+
+## December 31 follow-up
+
+MailManager 0.30.2 fbcaca0 addressed collapsed spreadsheets and attachment previews. Verified the reported table with blocked network access. MailManager 0.31.0 66027e9 and OPS 98cf6a0 add a limited in-memory grant for closing the consent tab, project and account choices, assignee chips and additional task fields. OPS 9a14fe2 remains live pending approval for the second pull. Earlier guidance to keep the tab open applies only to that older deployment.
+
+The local app is running 0.30.0 with the updater locked. ThoughtAtlas now runs 1.8.4. A synthetic Workspaceboard draft was verified live without submitting it. All 127 MailManager tests passed along with OPS scope, task field and local browser checks, the ThoughtAtlas exact-note test and the suite compatibility check. The signed-in hosted flow still needs verification after rollout.
