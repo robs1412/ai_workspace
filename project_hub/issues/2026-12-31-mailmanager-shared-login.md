@@ -37,3 +37,9 @@ Apply the update after unlocking the local app. Verify personal task creation an
 MailManager 0.30.2 fbcaca0 addressed collapsed spreadsheets and attachment previews. Verified the reported table with blocked network access. MailManager 0.31.0 66027e9 and OPS 98cf6a0 add a limited in-memory grant for closing the consent tab, project and account choices, assignee chips and additional task fields. OPS 9a14fe2 remains live pending approval for the second pull. Earlier guidance to keep the tab open applies only to that older deployment.
 
 The local app is running 0.30.0 with the updater locked. ThoughtAtlas now runs 1.8.4. A synthetic Workspaceboard draft was verified live without submitting it. All 127 MailManager tests passed along with OPS scope, task field and local browser checks, the ThoughtAtlas exact-note test and the suite compatibility check. The signed-in hosted flow still needs verification after rollout.
+
+## December 31 rollout
+
+OPS 98cf6a0 is deployed. Hosted consent assets and origin checks passed. Personal task creation still needs an authenticated browser check. MailManager 0.32.0 (2312205) saves verified session and note links, separates Local AI controls, adds reviewable conversation context and Follow-ups, previews saved mail during refresh and supports scanned XLSX reports in Quick Look. All 134 tests passed. The four application manifests are compatible.
+
+The local service still runs 0.31.1. Use the authenticated updater for 0.32.0. Quick Look rendered a synthetic Excel report. Chrome tests reproduce and correct an empty blocked-avatar gutter in a LinkedIn-style card. Verify the specific Power BI attachment and LinkedIn email in the signed-in mailbox.
