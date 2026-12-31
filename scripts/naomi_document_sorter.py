@@ -19,6 +19,7 @@ from urllib.parse import urlencode
 from xml.etree import ElementTree
 import publish_ai_cloud_google_doc as drive
 import naomi_po_intake as po
+import naomi_security as security
 
 ROOT = Path(__file__).resolve().parents[1]
 STATE = ROOT / '.private/naomi-accounting'
@@ -72,6 +73,7 @@ def merchant(text):
 
 def classify(text):
     """Conservative routing hints, never accounting classification/approval."""
+    if security.suspect(text): return 'security_review'
     if re.search(r'password|verification code|security code|one.time code|oauth|sign.in code|2fa', text, re.I): return 'security_review'
     if re.search(r'remittance|remit advice|payment advice', text, re.I): return 'remittance'
     # Utility bills often contain prior payments and generic payment instructions.
@@ -97,7 +99,7 @@ def extract_text(data, name):
         # Isolate untrusted PDF parsing, with page and wall-time limits.
         code = "import sys,io;sys.path.insert(0,sys.argv[1]);from pypdf import PdfReader;r=PdfReader(io.BytesIO(sys.stdin.buffer.read()));print('\\n'.join(p.extract_text() or '' for p in r.pages[:100])[:200000])"
         try:
-            result = subprocess.run([sys.executable,'-c',code,str(STATE/'python')],input=data,capture_output=True,timeout=40)
+            result = subprocess.run([sys.executable,'-c',code,str(STATE/'python')],input=data,capture_output=True,timeout=40,env={'PATH':'/usr/bin:/bin'})
             return result.stdout.decode(errors='replace')[:200000] if result.returncode == 0 else ''
         except subprocess.TimeoutExpired: return ''
     if suffix == '.xlsx':
@@ -279,6 +281,8 @@ class Sorter:
             gid=row['gmail_id']
             if not re.fullmatch('[a-f0-9]+',gid): raise RuntimeError('invalid_gmail_id')
             raw=(STATE/(gid+'.eml')).read_bytes()
+            reason=security.scan(raw)
+            if reason: return {**row,'filing_status':'private_security_review','hold_reason':reason}
             message=BytesParser(policy=policy.default).parsebytes(raw)
             body=message.get_body(preferencelist=('plain','html'))
             content=body.get_content() if body else ''
@@ -289,7 +293,10 @@ class Sorter:
             for part in parts:
                 name=part.get_filename()
                 data=part.get_payload(decode=True)
-                if name and data is not None and classify(extract_text(data,name))=='security_review':
+                reason=security.scan(data)
+                if reason or not name: return {**row,'filing_status':'private_security_review','hold_reason':reason or 'unknown_attachment'}
+                text=extract_text(data,name)
+                if not text.strip() or classify(name+'\n'+text)=='security_review':
                     return {**row,'filing_status':'private_security_review'}
             original=self.upload(raw,gid+' - original.eml',self.folders['original'],'email')
             for part in parts:
@@ -314,6 +321,11 @@ class Sorter:
             with urllib.request.urlopen(request,timeout=60) as response: data=response.read(MAX_BYTES+1)
             if not export and meta.get('md5Checksum') != hashlib.md5(data).hexdigest(): raise RuntimeError('download_checksum_failed')
             name=meta['name']+('.txt' if export else '')
+            reason=security.scan(data)
+            if reason: return {**row,'filing_status':'private_security_review','hold_reason':reason}
+            text=extract_text(data,name)
+            if not text.strip() or classify(name+'\n'+text)=='security_review':
+                return {**row,'filing_status':'private_security_review'}
             original={'source_url':row['source_url']}
             docs.append(self.file_document(data,name,meta['name']))
         return {**row,'filing_status':'filed_for_review','original':original,'documents':docs,

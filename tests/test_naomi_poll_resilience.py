@@ -13,6 +13,10 @@ import naomi_accounting_poll as p
 
 
 class PollResilienceTests(unittest.TestCase):
+    def setUp(self):
+        shipment = patch.object(p.distributor_shipment_intake, "poll", return_value={"ok": True})
+        shipment.start()
+        self.addCleanup(shipment.stop)
     def test_failed_mail_does_not_block_drive_or_advance_mail_checkpoint(self):
         with tempfile.TemporaryDirectory() as temp, contextlib.ExitStack() as stack:
             state = Path(temp)
