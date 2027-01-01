@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import html
+import hashlib
 import json
 import os
 import shutil
@@ -1518,36 +1519,102 @@ def recovery_turn_started(history, marker):
     return len(prompt) == 2 and "\n• " in prompt[1].split("\n› ", 1)[0]
 
 
+# This is a ceiling on automatic monitor prompts, independent of business schedules.
+REVIEW_DAY = 86400
+REVIEW_LIMIT = 2
+REVIEW_METRICS = Path("/Users/werkstatt/ai_workspace/.private/commandcenter/review-usage.json")
+
+
+def review_versions(board, due_items, queues):
+    # Heartbeats, handoff IDs, monitor writes and board timestamps are not evidence.
+    states = {r["session_id"]: r.get("work_state") or {} for r in board["blocked_sessions"]}
+    due = {r["dedupe_key"]: r for r in due_items}
+    versions = {}
+    for role, cases in queues.items():
+        versions[role] = {}
+        for key, check in cases.items():
+            if role == "decision_driver_session":
+                row = states[key]
+                evidence = [row.get(k) for k in ("taskflow_key", "blocker_text", "owner_question")]
+                details = row.get("details") or {}
+            else:
+                row = due[key]
+                evidence = [row.get(k) for k in ("source_ref", "scheduled_action", "owner_lane")]
+                details = row
+            if isinstance(details, dict):
+                evidence.extend(details.get(k) for k in ("source_version", "source_hash", "owner_response", "decision_response"))
+            version = json.dumps([check, evidence], sort_keys=True, ensure_ascii=True)
+            versions[role][key] = hashlib.sha256(version.encode()).hexdigest()
+    return versions
+
+
+def review_policy(state_dir, board, queues, due_items, ledger, now):
+    path = state_dir / "monitor-review-budget.json"
+    state = json.loads(path.read_text()) if path.exists() else {}
+    versions = review_versions(board, due_items, queues)
+    for role, cases in queues.items():
+        if role not in state:
+            # Carry recent deliveries and uncertain attempts across the upgrade.
+            target = (board.get(role) or {}).get("session_id")
+            prior = {}
+            seen = {}
+            for key, entry in ledger.items():
+                if not target or entry.get("target") != target or not entry.get("marker"):
+                    continue
+                sent = entry["until"] - (21600 if entry.get("delivery") == "verified" else 1800)
+                prior[entry["marker"]] = sent
+                if key in cases:
+                    try:
+                        if cases[key] and datetime.fromisoformat(cases[key]).timestamp() > sent:
+                            continue
+                    except ValueError:
+                        continue
+                    seen[key] = versions[role][key]
+            state[role] = {"attempts": list(prior.values()), "seen": seen, "waiting": {}}
+        bucket = state[role]
+        bucket["attempts"] = [t for t in bucket["attempts"] if t > now - REVIEW_DAY]
+        bucket["waiting"] = {key: bucket["waiting"].get(key, now) for key in cases
+                             if bucket["seen"].get(key) != versions[role][key]}
+    return path, state, versions
+
+
 def recover_skipped_work(state_dir, due_items, handoff):
     # Run under the due poll lock. Reserve each attempt before a potentially
     # ambiguous network response. Never turn delivery into business completion.
     path = state_dir / "task-flow-recovery.json"
     now = int(time.time())
     ledger = json.loads(path.read_text()) if path.exists() else {}
-    ledger = {key: value for key, value in ledger.items() if value["until"] > now}
     api = os.environ.get("WORKSPACEBOARD_URL", DEFAULT_WORKSPACEBOARD_URL).rstrip("/")
     with urllib.request.urlopen(api + "/api/status", timeout=15) as response:
         board = json.load(response)
     queues = recovery_candidates(board, due_items, handoff, now)
+    policy_path, policy, versions = review_policy(state_dir, board, queues, due_items, ledger, now)
+    ledger = {key: value for key, value in ledger.items() if value["until"] > now}
     report = {}
     for role, cases in queues.items():
         monitor = board.get(role) or {}
         target = monitor.get("session_id")
-        pending = [key for key in cases if key not in ledger]
+        bucket = policy[role]
+        pending = list(bucket["waiting"])
         result = {"observed": len(cases), "pending": len(pending), "target": target}
         report[role] = result
+        if len(bucket["attempts"]) >= REVIEW_LIMIT:
+            result["budget_held"] = len(pending)
+            continue
         if not pending or role in ledger:
             continue
         if not target or not monitor.get("terminal_available") or monitor.get("runtime_status") != "live":
             result["error"] = "standing_monitor_unavailable"
             continue
-        # Prefer recent missed checks, rotating unchanged cases via the ledger.
-        selected = sorted(pending, key=cases.get, reverse=True)[:3]
+        # Oldest unserved first. A deferred case stays visible until it is handled.
+        selected = sorted(pending, key=lambda k: (bucket["waiting"][k], cases[k], k))[:3]
         kind = "blocked session IDs" if role == "decision_driver_session" else "due Task Flow keys"
         marker = "Review-" + uuid.uuid4().hex[:12]
         result["marker"] = marker
         message = (
             f"{marker} Internal follow-up for {kind} (identifiers only): {json.dumps(selected)}. "
+            "One bounded pass only. No polling, self-retries or repeated startup reads. "
+            "Use at most 12 tool calls for this batch. Record remaining work before stopping. "
             "Check current source, owner, existing worker, handoffs, decisions and Sent. "
             "Use the existing thread for active work. Reconcile stale session links and recover "
             "missed checks within existing authority. Record verified completion or exact open "
@@ -1558,6 +1625,11 @@ def recover_skipped_work(state_dir, due_items, handoff):
             "Do not close on dispatch. Verify the resulting records."
         )
         result["selected"] = selected
+        bucket["attempts"].append(now)
+        for key in selected:
+            bucket["seen"][key] = versions[role][key]
+            del bucket["waiting"][key]
+        write_runner_state(policy_path, policy)
         ledger[role] = {"until": now + 900}
         for key in selected:
             ledger[key] = {"until": now + 1800, "target": target, "delivery": "unconfirmed",
@@ -1583,6 +1655,21 @@ def recover_skipped_work(state_dir, due_items, handoff):
             for key in selected:
                 ledger[key].update(until=now + 21600, delivery="verified")
             write_runner_state(path, ledger)
+    write_runner_state(policy_path, policy)
+    if state_dir == DEFAULT_STATE:
+        metrics = {"at": now, "limit": REVIEW_LIMIT, "roles": {}}
+        for role, cases in queues.items():
+            bucket = policy[role]
+            attempts = bucket["attempts"]
+            metrics["roles"][role] = {
+                "prompts": len(attempts), "queued": len(bucket["waiting"]),
+                "unchanged": len(cases) - report[role]["pending"],
+                "available_at": sorted(attempts)[-REVIEW_LIMIT] + REVIEW_DAY if len(attempts) >= REVIEW_LIMIT else now,
+            }
+        try:
+            write_runner_state(REVIEW_METRICS, metrics)
+        except OSError:
+            report["metrics_error"] = True
     return report
 
 
